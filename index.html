@@ -4293,6 +4293,8 @@ function initMap() {
       paint: { 'circle-color': '#FFD48A', 'circle-blur': 1, 'circle-pitch-alignment': 'map', 'circle-opacity': 0,
         'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 16, 6, 20, 90] } }, 'buildings');
     map.on('moveend', () => Facade.soon());
+    // 鏡頭不動時，有列車開進附近另一條線也要補畫那條線的高架橋（key 沒變就什麼都不做）
+    setInterval(() => { if (!document.hidden && map.getZoom() >= FACADE_ZOOM) Facade.soon(); }, 4000);
     // 手機 GPU 撐不住時瀏覽器會收回 WebGL，畫面就停在最後一格；幾秒內沒恢復就重新載入頁面
     let glLost = null;
     map.on('webglcontextlost', () => { clearTimeout(glLost); glLost = setTimeout(() => location.reload(), 3000); });
@@ -4536,7 +4538,20 @@ const Facade = (() => {
     const near = z < FACADE_ZOOM ? [] : NODES.filter(n => Math.hypot(n.x - cx, n.y - cy) < 0.8);
     // 跟拍的列車在高架上時，車子前後也要有橋（站與站中間的高架段不在任何車站附近）
     const f = z < FACADE_ZOOM ? null : S.follow, fq = f && tripPos(f, curMin()), fp = f && elevProfile(f) && fq;
-    const base = near.map(n => n.id).join() + '|' + S.P.lit + '|' + TRIPS.length + '|' + (fp ? (f.idx ?? f.id) + ':' + Math.round(fp.km * 2) : '');
+    // 全線高架：鏡頭附近有列車經過的每一條線，都在鏡頭前後畫一段橋（離車站遠、也沒在跟車時，列車才不會浮在半空）。
+    // 每條線取最近的一班車，把鏡頭中心投影到它的路線上；鏡頭每移動約 500 m 或附近多了一條線才重建
+    const lines = new Map();
+    if (z >= FACADE_ZOOM) {
+      const now = curMin();
+      for (const t of TRIPS) {
+        const q = tripPos(t, now); if (!q) continue;
+        const d = Math.hypot(q.x - cx, q.y - cy); if (d > 1.5) continue;
+        const lk = levelKey(t), o = lines.get(lk);
+        if (!o || d < o.d) lines.set(lk, { t, q, d });
+      }
+    }
+    const lineKey = [...lines.keys()].sort().join(',') + '@' + Math.round(cx * 2) + ',' + Math.round(cy * 2);
+    const base = near.map(n => n.id).join() + '|' + S.P.lit + '|' + TRIPS.length + '|' + (fp ? (f.idx ?? f.id) + ':' + Math.round(fp.km * 2) : '') + '|' + lineKey;
     const key = base + '|' + (fq ? (f.idx ?? f.id) + ':' + Math.round(fq.km * 4) : '');
     if (key === lastPf) return; lastPf = key;
     // 分兩個網格：車站與高架橋（換站或每 500 m 才重建），跟拍列車附近的軌道（每 250 m 重建）。
@@ -4548,6 +4563,10 @@ const Facade = (() => {
       seen._noDetail = fq ? levelKey(f) : null;
       for (const n of near) for (const [trip, idx] of stationReps(n)) stationFeatures(n, trip, idx, S.P, mb, seen, O);
       if (fp) viaductFeatures(f, fp.km - 1.5, fp.km + 1.5, S.P, mb, seen, O);
+      for (const { t, q } of lines.values()) {
+        const fr = railFrame(t, q.km), kc = q.km + (cx - fr.x) * fr.ux + (cy - fr.y) * fr.uy, total = t.cum[t.cum.length - 1];
+        viaductFeatures(t, Math.max(0, kc - 1.5), Math.min(total, kc + 1.5), S.P, mb, seen, O);
+      }
       TrainGL.setStatic('stations', mb.P.length ? mbDone(mb) : null, unproj(cx, cy));
       lastBase = { key: base, grid: seen._track || new Map() };
     }
