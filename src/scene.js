@@ -213,6 +213,7 @@ const walker = (out, pts, d, base, id) => { const p = alongPath(pts, d); personF
 
 /* ---------- 多層車站：捷運交會、台鐵高鐵共構的車站，每條線的月台放在不同樓層 ---------- */
 const LEVEL_H = 8;      // 一層樓高（公尺）
+const VIA_H = 10;       // 全線高架：所有列車（台鐵、高鐵、捷運、輕軌、林鐵）都走在離地 10 公尺的高架橋上
 const RAMP = 0.034;     // 每公尺高差需要的坡道長度（公里），約 3% 的坡度
 const LINE_GROUP = { OL: 'O', GB: 'G', RB: 'R', VB: 'V' }; // 同一條線的支線（中和新蘆線的蘆洲支線）放在同一層
 // 林鐵在嘉義和台鐵同一層（地面），不要被當成另一層墊高
@@ -242,13 +243,12 @@ function platHalf(trip) {
   if (!PLAT_HALF.has(k) || PLAT_HALF.get(k).n !== TRIPS.length) { let L = 0; for (const t of TRIPS) if (levelKey(t) === k) L = Math.max(L, trainLength(t)); PLAT_HALF.set(k, { v: L + 0.03, n: TRIPS.length }); }
   return PLAT_HALF.get(k).v;
 }
-/* 每一班車沿線的高度：每個車站前後一段（月台長）是平的，站與站之間用坡道接起來。
+/* 每一班車沿線的高度（高架基準面 VIA_H 以上）：每個車站前後一段（月台長）是平的，站與站之間用坡道接起來。
    兩個高架站離得近就不下到地面；坡度不夠時把低的那站墊高，所以坡度不會超過 RAMP */
 function elevProfile(trip) {
   if (trip._ez !== undefined && trip._ezn === TRIPS.length) return trip._ez;
   trip._ezn = TRIPS.length;
   const n = trip.nodes.length, h = trip.nodes.map(nd => stationLevel(nd, trip) * LEVEL_H);
-  if (!h.some(v => v > 0)) return (trip._ez = null);
   const half = platHalf(trip), a = trip.cum.map(c => c - half), b = trip.cum.map(c => c + half);
   for (let i = 0; i < n; i++) {
     if (!h[i]) continue;
@@ -267,7 +267,9 @@ function elevProfile(trip) {
   }
   return (trip._ez = { a, b, h });
 }
-function elevAt(trip, km) {
+function elevAt(trip, km) { return VIA_H + elevRel(trip, km); }
+// 相對於高架基準面的高度：轉乘大站的各系統分層疊上去（台鐵最低）
+function elevRel(trip, km) {
   const P = elevProfile(trip); if (!P) return 0;
   const { a, b, h } = P, c = trip.cum;
   let lo = 0, hi = c.length - 1;
@@ -512,10 +514,9 @@ function stationFeatures(node, trip, idx, P, mb, seen, O) {
       const [x, y] = pt(k, G.outer - 0.0012, s); tube(mb, [x, y, e + H], [x, y, e + H + 2.0], 0.07, 0.07, 6, metal, false);
     }
   }
-  // 高架段的橋面與橋墩（坡道一路畫到落地）
-  // 高架段的橋面與橋墩：一路畫到前後兩站（最多各 3 公里），站與站中間不會斷掉
-  const c = trip.cum, ka = Math.max(c[idx] - 3, idx > 0 ? c[idx - 1] : c[idx] - 1), kb = Math.min(c[idx] + 3, idx < c.length - 1 ? c[idx + 1] : c[idx] + 1);
-  if (elevProfile(trip)) viaductFeatures(trip, ka, kb, P, mb, seen, O);
+  // 高架橋面與橋墩：全線高架，車站前後各畫 1.5 公里（只會畫鏡頭 0.8 公里內的車站，夠蓋滿畫面；跟拍的列車另外補畫自己前後）
+  const c = trip.cum, ka = Math.max(c[idx] - 1.5, idx > 0 ? c[idx - 1] : c[idx] - 1), kb = Math.min(c[idx] + 1.5, idx < c.length - 1 ? c[idx + 1] : c[idx] + 1);
+  viaductFeatures(trip, ka, kb, P, mb, seen, O);
   trackFeatures(trip, Math.max(ka, c[idx] - 1.2), Math.min(kb, c[idx] + 1.2), P, mb, seen, O, 0.35);
 }
 
@@ -742,7 +743,7 @@ const Precip = (() => {
 /* 車頭燈與尾燈的位置（貼地的光暈，遠看就是一列車的頭尾） */
 function trainLights(trip, pos, out) {
   const len = trainLength(trip);
-  if (elevAt(trip, pos.km) > 1 || elevAt(trip, pos.km - len) > 1) return; // 貼地的光暈畫不到高架上，乾脆不畫
+  if (elevRel(trip, pos.km) > 1 || elevRel(trip, pos.km - len) > 1) return; // 轉乘站疊高的那幾層畫不到，乾脆不畫（一般高架 10 公尺，遠看差不多貼地）
   out.push({ type: 'Feature', properties: { c: '#FFF4D6', k: 1, idx: trip.idx }, geometry: { type: 'Point', coordinates: (p => unproj(p.x, p.y))(trackPoint(trip, pos.km + 0.004)) } });
   out.push({ type: 'Feature', properties: { c: '#FF3B30', k: 0.55, idx: trip.idx }, geometry: { type: 'Point', coordinates: (p => unproj(p.x, p.y))(trackPoint(trip, pos.km - len - 0.002)) } });
 }

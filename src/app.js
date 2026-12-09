@@ -365,7 +365,7 @@ const DOT = COARSE ? 1.35 : 1; // 手機上列車圓點放大 // 這個縮放以
    更新時只重算矩陣，不必重算三角形；鏡頭和車身一定是同一格的位置。 */
 const TrainGL = {
   // 每組各自一份清單：背景車廂、跟拍的列車、附近的列車、月台旅客
-  groups: { cars: { minz: CAR_ZOOM }, focus: { minz: CAR_ZOOM }, near: { minz: CAR_ZOOM }, people: { minz: 16 }, xing: { minz: 15 } },
+  groups: { cars: { minz: CAR_ZOOM }, focus: { minz: CAR_ZOOM }, near: { minz: CAR_ZOOM }, people: { minz: 16 } },
   gl: null, meshes: new Map(),
   set(name, list) {
     const g = this.groups[name];
@@ -477,9 +477,9 @@ function initMap() {
       paint: { 'line-color': railColor(P0), 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 9, 16, 18], 'line-blur': ['interpolate', ['linear'], ['zoom'], 6, 3, 14, 8], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13, P0.glow * 0.5, 16, 0] } });
     map.addLayer({ id: 'rail', type: 'line', source: 'rails', layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': railColor(P0),
-        // 近看時畫成約 10 公尺寬的雙線道床，上下行列車各走一側
+        // 近看時畫成約 10 公尺寬的雙線道床（全線高架後就是橋下的影子，近看淡掉）
         'line-width': ['interpolate', ['exponential', 2], ['zoom'], 6, ['case', ['==', ['get', 'sys'], 'THSR'], 1.6, ['==', ['get', 'g'], 'mrt'], 1.1, 1], 12, 2.6, 15, 5, 16, 9, 22, 590],
-        'line-opacity': ['interpolate', ['linear'], ['zoom'], 15, 1, 17, 0.5, 19, 0.22] } });
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 15, 1, 16.5, 0.3, 19, 0.12] } });
     map.addSource('stations', { type: 'geojson', data: stationsGeoJSON() });
     map.addLayer({ id: 'st-dot', type: 'circle', source: 'stations',
       filter: ['any', ['<=', ['get', 'rank'], 1], ['all', ['<=', ['get', 'rank'], 2], ['>=', ['zoom'], 9]], ['>=', ['zoom'], 11.5]],
@@ -515,6 +515,8 @@ function initMap() {
       paint: { 'circle-color': '#FFD48A', 'circle-blur': 1, 'circle-pitch-alignment': 'map', 'circle-opacity': 0,
         'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 16, 6, 20, 90] } }, 'buildings');
     map.on('moveend', () => Facade.soon());
+    // 鏡頭不動時，有列車開進附近另一條線也要補畫那條線的高架橋（key 沒變就什麼都不做）
+    setInterval(() => { if (!document.hidden && map.getZoom() >= FACADE_ZOOM) Facade.soon(); }, 4000);
     // 手機 GPU 撐不住時瀏覽器會收回 WebGL，畫面就停在最後一格；幾秒內沒恢復就重新載入頁面
     let glLost = null;
     map.on('webglcontextlost', () => { clearTimeout(glLost); glLost = setTimeout(() => location.reload(), 3000); });
@@ -758,7 +760,20 @@ const Facade = (() => {
     const near = z < FACADE_ZOOM ? [] : NODES.filter(n => Math.hypot(n.x - cx, n.y - cy) < 0.8);
     // 跟拍的列車在高架上時，車子前後也要有橋（站與站中間的高架段不在任何車站附近）
     const f = z < FACADE_ZOOM ? null : S.follow, fq = f && tripPos(f, curMin()), fp = f && elevProfile(f) && fq;
-    const base = near.map(n => n.id).join() + '|' + S.P.lit + '|' + TRIPS.length + '|' + (fp ? (f.idx ?? f.id) + ':' + Math.round(fp.km * 2) : '');
+    // 全線高架：鏡頭附近有列車經過的每一條線，都在鏡頭前後畫一段橋（離車站遠、也沒在跟車時，列車才不會浮在半空）。
+    // 每條線取最近的一班車，把鏡頭中心投影到它的路線上；鏡頭每移動約 500 m 或附近多了一條線才重建
+    const lines = new Map();
+    if (z >= FACADE_ZOOM) {
+      const now = curMin();
+      for (const t of TRIPS) {
+        const q = tripPos(t, now); if (!q) continue;
+        const d = Math.hypot(q.x - cx, q.y - cy); if (d > 1.5) continue;
+        const lk = levelKey(t), o = lines.get(lk);
+        if (!o || d < o.d) lines.set(lk, { t, q, d });
+      }
+    }
+    const lineKey = [...lines.keys()].sort().join(',') + '@' + Math.round(cx * 2) + ',' + Math.round(cy * 2);
+    const base = near.map(n => n.id).join() + '|' + S.P.lit + '|' + TRIPS.length + '|' + (fp ? (f.idx ?? f.id) + ':' + Math.round(fp.km * 2) : '') + '|' + lineKey;
     const key = base + '|' + (fq ? (f.idx ?? f.id) + ':' + Math.round(fq.km * 4) : '');
     if (key === lastPf) return; lastPf = key;
     // 分兩個網格：車站與高架橋（換站或每 500 m 才重建），跟拍列車附近的軌道（每 250 m 重建）。
@@ -770,6 +785,10 @@ const Facade = (() => {
       seen._noDetail = fq ? levelKey(f) : null;
       for (const n of near) for (const [trip, idx] of stationReps(n)) stationFeatures(n, trip, idx, S.P, mb, seen, O);
       if (fp) viaductFeatures(f, fp.km - 1.5, fp.km + 1.5, S.P, mb, seen, O);
+      for (const { t, q } of lines.values()) {
+        const fr = railFrame(t, q.km), kc = q.km + (cx - fr.x) * fr.ux + (cy - fr.y) * fr.uy, total = t.cum[t.cum.length - 1];
+        viaductFeatures(t, Math.max(0, kc - 1.5), Math.min(total, kc + 1.5), S.P, mb, seen, O);
+      }
       TrainGL.setStatic('stations', mb.P.length ? mbDone(mb) : null, unproj(cx, cy));
       lastBase = { key: base, grid: seen._track || new Map() };
     }
@@ -867,7 +886,7 @@ function applyLook(force) {
   try { map.setLight({ anchor: 'map', color: P.light, intensity: P.lightI, position: [1.2, hour * 15 + 90, 50] }); } catch {}
   Precip.set(W.rain, P.lit, !!W.flash);
   const fog = $('#fogveil'); fog.style.background = `radial-gradient(ellipse at 50% 70%, transparent 10%, ${P.fog} 95%)`; fog.style.opacity = W.fog;
-  Music.setRain(W.rain, !!W.flash);
+  Sound.setRain(W.rain, !!W.flash);
   renderSkyPanel();
   pushTrains(true);
 }
@@ -1405,7 +1424,7 @@ function arriveCheck(t, m, ni, pos) {
   const bar = el.querySelector('.bar i'); bar.style.transition = 'none'; bar.style.transform = 'scaleX(1)'; void bar.offsetWidth;
   bar.style.transition = 'transform 8s linear'; bar.style.transform = 'scaleX(0)';
   clearTimeout(Arrive.timer); Arrive.timer = setTimeout(() => el.classList.remove('on'), 8000);
-  Music.chime();
+  Sound.chime();
 }
 function arriveHide() { if (Arrive.el) Arrive.el.classList.remove('on'); clearTimeout(Arrive.timer); Arrive.key = ''; }
 let capKey = '', capTimer = 0;
@@ -1559,20 +1578,26 @@ $('#cleanbtn').addEventListener('click', () => toggleClean(true));
 $('#unclean').addEventListener('click', () => toggleClean(false));
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('clean')) toggleClean(false); });
 const musicBtn = $('#musicbtn'), musicPanel = $('#music');
-function setMusic(on) {
-  if (on) { Radio.stop(); Music.start().catch(() => {}); } else Music.stop();
-  store.set('music', on);
-}
-/* 台灣電台：和歌單互斥（開電台就停歌單，反之亦然） */
-let mtab = store.get('mtab', 'songs') === 'radio' ? 'radio' : 'songs', rq = '';
-function playRadio(st) { if (!st) return; Music.stop(); store.set('music', false); Radio.play(st); }
+/* 台灣電台：右上角的收音機按鈕打開面板，挑一台收聽；上次聽的電台下次按開始時會接著播 */
+let rq = '';
+function playRadio(st) { if (!st) return; store.set('radio', true); Radio.play(st); }
+function stopRadio() { store.set('radio', false); Radio.stop(); }
+function toggleRadio() { if (Radio.on) stopRadio(); else { const st = Radio.current || Radio.last(); if (st) playRadio(st); else radioStep(0); } }
 function radioStep(d) {
-  const L = (Radio.list || []).filter(x => !Radio.isBad(x.id)); if (!L.length) return;
-  const i = L.findIndex(x => Radio.current && x.id === Radio.current.id);
-  playRadio(L[((i < 0 ? 0 : i + d) % L.length + L.length) % L.length]);
+  const go = () => {
+    const L = (Radio.list || []).filter(x => !Radio.isBad(x.id)); if (!L.length) return;
+    const i = L.findIndex(x => Radio.current && x.id === Radio.current.id);
+    playRadio(L[((i < 0 ? 0 : i + d) % L.length + L.length) % L.length]);
+  };
+  if (Radio.list) go(); else Radio.load().then(go, () => {});
 }
-function renderRadio() {
-  if (musicPanel.hidden || mtab !== 'radio') return;
+const PLAY_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
+const PAUSE_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8.5 5.5v13M15.5 5.5v13"/></svg>';
+function renderMusic() {
+  musicBtn.setAttribute('aria-pressed', String(Radio.on));
+  $('#ambbtn').setAttribute('aria-pressed', String(Sound.ambient));
+  $('#sfxbtn').setAttribute('aria-pressed', String(Sound.sfx));
+  if (musicPanel.hidden) return;
   const st = Radio.current || Radio.last(), s = Radio.state, box = $('#rstate');
   $('#mtitle').textContent = st ? st.name : '台灣電台'; $('#mmood').textContent = st ? '直播' : '';
   box.className = s;
@@ -1588,11 +1613,8 @@ function renderRadio() {
   el.innerHTML = shown.length ? shown.slice(0, 120).map(x => `<button data-id="${esc(x.id)}" aria-current="${!!(Radio.current && Radio.current.id === x.id)}" class="${Radio.isBad(x.id) ? 'bad' : ''}"><span class="t">${esc(x.name)}</span><span class="s">${Radio.isBad(x.id) ? '暫時連不上' : x.kbps ? x.kbps + 'k' : ''}</span><span class="m">${esc(x.tags || x.codec || '')}</span></button>`).join('')
     : '<div class="empty">找不到符合的電台</div>';
 }
-Radio.onChange(() => { renderMusic(); });
-$('#mtabs').addEventListener('click', e => {
-  const b = e.target.closest('button[data-v]'); if (!b) return;
-  mtab = b.dataset.v; store.set('mtab', mtab); renderMusic();
-});
+Radio.onChange(renderMusic);
+Sound.onChange(renderMusic);
 $('#rlist').addEventListener('click', e => {
   if (e.target.id === 'rretry') { Radio.load(true).catch(() => {}); return; }
   const b = e.target.closest('button[data-id]'); if (!b) return;
@@ -1600,59 +1622,20 @@ $('#rlist').addEventListener('click', e => {
   if (st && Radio.current && Radio.current.id === st.id && Radio.on) return;
   playRadio(st);
 });
-$('#rq').addEventListener('input', e => { rq = e.target.value; renderRadio(); });
+$('#rq').addEventListener('input', e => { rq = e.target.value; renderMusic(); });
 $('#rvol').value = String(Math.round(Radio.volume * 100));
 $('#rvol').addEventListener('input', e => Radio.setVolume(e.target.value / 100));
-/* 音樂面板：曲目清單、播放／暫停、上下首、可拖曳的進度條 */
-const PLAY_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>';
-const PAUSE_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8.5 5.5v13M15.5 5.5v13"/></svg>';
-const mmss = s => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
-let seeking = false;
-function renderMusic() {
-  const T = Music.tracks[Music.index];
-  musicBtn.setAttribute('aria-pressed', String(Music.playing || Radio.on));
-  $('#ambbtn').setAttribute('aria-pressed', String(Music.ambient));
-  $('#sfxbtn').setAttribute('aria-pressed', String(Music.sfx));
-  if (musicPanel.hidden) return;
-  $('#mtabs').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === mtab)));
-  musicPanel.querySelectorAll('.songonly').forEach(x => x.hidden = mtab !== 'songs');
-  musicPanel.querySelectorAll('.radioonly').forEach(x => x.hidden = mtab !== 'radio');
-  if (mtab === 'radio') return renderRadio();
-  $('#mtitle').textContent = T.title; $('#mmood').textContent = T.mood; $('#mdur').textContent = mmss(T.dur);
-  const pb = $('#mplay'); pb.innerHTML = Music.playing ? PAUSE_SVG : PLAY_SVG; pb.setAttribute('aria-label', Music.playing ? '暫停' : '播放');
-  $('#mlist').innerHTML = Music.tracks.map((t, i) => `<button data-i="${i}" aria-current="${i === Music.index}"><span class="n">${i === Music.index && Music.playing ? '♪' : i + 1}</span><span class="t">${esc(t.title)}</span><span class="m">${esc(t.mood)}</span><span class="d">${mmss(t.dur)}</span></button>`).join('');
-  renderMusicPos();
-}
-function renderMusicPos() {
-  if (musicPanel.hidden || seeking || mtab !== 'songs') return;
-  const T = Music.tracks[Music.index], pos = Music.position();
-  $('#mseek').value = String(Math.round(pos / T.dur * 1000)); $('#mcur').textContent = mmss(pos);
-}
-Music.onChange(renderMusic);
-Precip.onFlash = () => Music.thunder();
-$('#ambbtn').addEventListener('click', () => Music.setAmbient(!Music.ambient));
-$('#sfxbtn').addEventListener('click', () => { Music.setSfx(!Music.sfx); if (Music.sfx) Music.chime(); });
-document.addEventListener('pointerdown', () => Music.unlock(), { once: true, capture: true });
-setInterval(renderMusicPos, 500);
+Precip.onFlash = () => Sound.thunder();
+$('#ambbtn').addEventListener('click', () => Sound.setAmbient(!Sound.ambient));
+$('#sfxbtn').addEventListener('click', () => { Sound.setSfx(!Sound.sfx); if (Sound.sfx) Sound.chime(); });
+document.addEventListener('pointerdown', () => Sound.unlock(), { once: true, capture: true });
 musicBtn.addEventListener('click', () => {
   musicPanel.hidden = !musicPanel.hidden;
   if (!musicPanel.hidden) { settings.hidden = true; sky.hidden = true; closePicker(); renderMusic(); }
 });
-$('#mplay').addEventListener('click', () => {
-  if (mtab === 'radio') { if (Radio.on) Radio.stop(); else { const st = Radio.current || Radio.last(); if (st) playRadio(st); else radioStep(0); } return; }
-  setMusic(!Music.playing);
-});
-$('#mprev').addEventListener('click', () => { if (mtab === 'radio') return radioStep(-1); Radio.stop(); Music.prev(); store.set('music', true); });
-$('#mnext').addEventListener('click', () => { if (mtab === 'radio') return radioStep(1); Radio.stop(); Music.next(); store.set('music', true); });
-$('#mlist').addEventListener('click', e => {
-  const b = e.target.closest('button[data-i]'); if (!b) return;
-  const i = +b.dataset.i;
-  if (i === Music.index && Music.playing) return;
-  Radio.stop(); Music.play(i, i === Music.index ? Music.position() : 0); store.set('music', true);
-});
-const mseek = $('#mseek');
-mseek.addEventListener('input', () => { seeking = true; $('#mcur').textContent = mmss(mseek.value / 1000 * Music.tracks[Music.index].dur); });
-mseek.addEventListener('change', () => { seeking = false; Music.seek(mseek.value / 1000 * Music.tracks[Music.index].dur); });
+$('#mplay').addEventListener('click', toggleRadio);
+$('#mprev').addEventListener('click', () => radioStep(-1));
+$('#mnext').addEventListener('click', () => radioStep(1));
 $('#setbtn').addEventListener('click', () => {
   settings.hidden = !settings.hidden;
   if (!settings.hidden) { closePicker(); sky.hidden = true; musicPanel.hidden = true; }
@@ -1788,11 +1771,12 @@ function closeIntro(then) {
   intro.classList.add('out');
   S.started = true; syncTerrain(true); // 開場畫面後面只畫平面，按下開始才開 3D 地形
   setTimeout(() => { intro.hidden = true; }, 1300);
-  if (store.get('music', true)) setMusic(true);
+  // 上次離開時電台開著：按開始（使用者點擊，瀏覽器才肯出聲）就接著播上次那台
+  if (store.get('radio', false) && Radio.last()) playRadio(Radio.last());
   then();
 }
 // 班次與軌道載入完成前先停用開場按鈕，避免漫遊或選車時還沒有列車
-const startBtns = [$('#startroam'), $('#startpick'), $('#startcruise')].filter(Boolean);
+const startBtns = [$('#startroam'), $('#startpick')].filter(Boolean);
 startBtns.forEach(b => { b.disabled = true; });
 $('#startroam').addEventListener('click', () => closeIntro(() => setRoam(true)));
 $('#startpick').addEventListener('click', () => closeIntro(openPicker));
@@ -1878,7 +1862,7 @@ if (Share.wanted) {
 document.addEventListener('keydown', e => {
   if (e.target.matches('input, textarea') || !$('#intro').hidden && !$('#intro').classList.contains('out')) return;
   if (e.key === 'r' || e.key === 'R') setRoam(!S.roam);
-  else if (e.key === 'm' || e.key === 'M') { if (Radio.on) Radio.stop(); else setMusic(!Music.playing); }
+  else if (e.key === 'm' || e.key === 'M') toggleRadio();
   else if ((e.key === 'v' || e.key === 'V') && S.follow) cycleView();
   else if (e.key === 'f' || e.key === 'F') toggleClean();
   else if (e.key === 'Escape' && document.body.classList.contains('clean')) toggleClean(false);
@@ -1904,7 +1888,6 @@ function frame(now) {
     if (S.roam && S.follow && !S.flying && !tripPos(S.follow, curMin())) roamNext();
   } else if (S.follow || (S.nearby && S.nearby.length)) pushFocusFrame();
   stepCamera(now, dt);
-  if (typeof Crossings !== 'undefined') Crossings.frame(now);
   Precip.step(dt, now);
   if (S.roam && !S.flying && (now > S.roamAt || roamFlightDone())) { S.roamAt = now + ROAM_SEC * 1000; roamNext(); }
   if (now - lastUi > 500) {
@@ -1916,7 +1899,7 @@ function frame(now) {
   // 不讓地圖自己排的重繪拿到「新車身＋舊平移」而前後跳一下
   const draw = S.mapReady && S.follow && !S.followPaused && !S.flying && (S.camMoved || S.focusMoved);
   if (draw) map.redraw();
-  AutoQ.tick(now, draw || typeof Cruise !== 'undefined' && Cruise.phase === 'run');
+  AutoQ.tick(now, draw);
 }
 
 /* ---------- ?perf：載入計時面板 ----------
@@ -1965,7 +1948,7 @@ async function boot() {
     const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 15000);
     const r = await fetch('data/rail.json', { signal: ctl.signal });
     clearTimeout(tm);
-    if (r.ok) { const rd = await r.json(); applyRailData(rd); S.railData = rd; } // 平交道（crossing.js）第一格時從這裡讀
+    if (r.ok) { const rd = await r.json(); applyRailData(rd); S.railData = rd; }
   } catch (e) { console.warn('軌道線形載入失敗，改用站間直線', e); }
   perfMark('軌道線形 rail.json');
   generateAll();

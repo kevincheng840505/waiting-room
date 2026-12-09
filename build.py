@@ -4,7 +4,7 @@ from pathlib import Path
 root = Path(__file__).parent
 src = root / "src"
 page = (src / "template.html").read_text(encoding="utf-8")
-for key, name in [("GEO", "geo.json"), ("DATA", "data.js"), ("ENGINE", "engine.js"), ("MUSIC", "music.js"), ("RADIO", "radio.js"), ("MODELS", "models.js"), ("BLEND", "blend.js"), ("SCENE", "scene.js"), ("APP", "app.js"), ("CITY", "city.js"), ("EXTRAS", "extras.js"), ("AIR", "air.js"), ("HUD", "hud.js"), ("CRUISE", "cruise.js"), ("CROSS", "crossing.js")]:
+for key, name in [("GEO", "geo.json"), ("DATA", "data.js"), ("ENGINE", "engine.js"), ("SOUND", "sound.js"), ("RADIO", "radio.js"), ("MODELS", "models.js"), ("BLEND", "blend.js"), ("SCENE", "scene.js"), ("APP", "app.js"), ("CITY", "city.js"), ("EXTRAS", "extras.js"), ("AIR", "air.js"), ("HUD", "hud.js")]:
     code = (src / name).read_text(encoding="utf-8")
     if key == "GEO":
         code = "const GEO=" + code.strip() + ";"
