@@ -70,9 +70,10 @@ GitHub Pages 是公開的靜態網站，放在前端的金鑰任何人都看得�
 | `src/template.html` | 版面與樣式 |
 | `src/geo.json` | 縣市輪廓（由 `tools/geo.py` 從 taiwan-atlas 轉出） |
 
-修改 `src/` 後執行：
+修改 `src/` 後執行（需要 Node.js，JS 與 CSS 用 esbuild 壓縮；`--no-minify` 可輸出沒壓縮的版本方便除錯）：
 
 ```sh
+npm ci               # 第一次：安裝 esbuild
 python3 build.py
 ```
 
