@@ -36,7 +36,7 @@
 - 縣市底圖來自 [taiwan-atlas](https://www.npmjs.com/package/taiwan-atlas)（內政部資料）。
 - 軌道線形與車站位置來自 [OpenStreetMap](https://www.openstreetmap.org/copyright)（ODbL），由 GitHub Actions（`.github/workflows/rail-data.yml`）每月執行 `tools/fetch_rail.py` 下載並轉成 `data/rail.json`。找不到合理軌道的區間會改畫站間直線。
 - 建物外框與高度來自 OpenStreetMap（經 OpenFreeMap 向量圖磚，ODbL）；OSM 還沒畫到的房子用 [Overture Maps](https://overturemaps.org/) 2026-11-18 版的開放建物資料補上（非 OSM 來源，含 Google／Microsoft 衛星影像辨識外框，ODbL，`tools/buildings.py` 產生，放在 `bld-data` 分支，網址加 `?bld=0` 可關掉）；地標的位置、高度與外框取自 OpenStreetMap（經 [Overture Maps](https://overturemaps.org/) 2026-11-18 版，ODbL），造型依公開照片簡化自製。
-- 地圖：[MapLibre GL JS](https://maplibre.org/)，向量圖磚 [OpenFreeMap](https://openfreemap.org/)，地形高程 [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)（AWS Open Data）。
+- 地圖：[MapLibre GL JS](https://maplibre.org/) 4.7.1（從 unpkg 載入並檢查 SRI，失敗時用 `vendor/` 裡的同一版；升級時兩邊和 `src/template.html` 的 `integrity` 要一起換），向量圖磚 [OpenFreeMap](https://openfreemap.org/)，地形高程 [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)（AWS Open Data）。
 
 ## 內建 TDX（GitHub Actions 定時抓資料）
 
