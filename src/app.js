@@ -905,88 +905,21 @@ async function updateRealWeather(force) {
 }
 
 /* ---------- 列車位置 ---------- */
-function updatePositions() {
-  const m = curMin();
-  const all = [];
-  for (const trip of TRIPS) { const pos = tripPos(trip, m); if (pos) all.push({ trip, pos }); }
-  S.positions = untangle(all);
-}
-/* 同一股道上不能有兩列車疊在一起：
-   - 同方向、幾乎同一個位置（或兩列都在跑卻不到一個車長）：時刻表裡重複的班次（例如捷運主線與區間車排在同一分鐘、
-     台鐵換車次直通），只留一列（優先留跟拍中的、即時資料的）
-   - 一列停站、另一列同方向開過去（待避、會車）：停著的那列慢慢移到旁邊的待避線上，開過去之後再移回來 */
-const SIDING = 0.0048; // 待避線離本線的距離（公里）
-let untangleAt = 0;
-const NODE_REF = new Map(); // 每個車站第一次看到的列車方向，用來分上下行
-// 離最近的停靠站多遠（公里）：前一個停靠站（剛開出）或下一個停靠站（快進站），超過 r 就回傳 null
-function stopNear(t, pos, r) {
-  if (pos.atStation) return { i: pos.seg, d: 0 };
-  let best = null;
-  for (let j = pos.seg; j >= 0; j--) { if (t.times[j].stop) { const d = pos.km - t.cum[j]; if (d < r) best = { i: j, d }; break; } if (pos.km - t.cum[j] > r) break; }
-  for (let j = pos.seg + 1; j < t.nodes.length; j++) { if (t.times[j].stop) { const d = t.cum[j] - pos.km; if (d < r && (!best || d < best.d)) best = { i: j, d }; break; } if (t.cum[j] - pos.km > r) break; }
-  return best;
-}
-function untangle(list) {
-  const now = performance.now(), dt = Math.min(1, (now - (untangleAt || now)) / 1000); untangleAt = now;
-  const cell = new Map(), C = 0.5;
-  for (const p of list) { const k = Math.floor(p.pos.x / C) + ',' + Math.floor(p.pos.y / C); let a = cell.get(k); if (!a) cell.set(k, a = []); a.push(p); }
-  const around = (p, fn) => {
-    const cx = Math.floor(p.pos.x / C), cy = Math.floor(p.pos.y / C);
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const a = cell.get((cx + i) + ',' + (cy + j)); if (a) for (const q of a) if (q !== p) fn(q); }
-  };
-  const sameWay = (p, q) => { let dh = Math.abs(p.pos.heading - q.pos.heading) % (2 * Math.PI); if (dh > Math.PI) dh = 2 * Math.PI - dh; return dh < 1.2; };
-  const dist = (p, q) => Math.hypot(p.pos.x - q.pos.x, p.pos.y - q.pos.y);
-  // 1. 重複的班次：同方向、兩列都在跑卻不到一個車長（或幾乎同一點）→ 只留一列
-  const drop = new Set();
-  const score = t => (t === S.follow ? 4 : 0) + (t.live ? 2 : 0);
-  for (const p of list) {
-    if (drop.has(p)) continue;
-    around(p, q => {
-      if (drop.has(p) || drop.has(q) || q.trip.sys !== p.trip.sys || !sameWay(p, q)) return;
-      const d = dist(p, q), len = Math.max(trainLength(p.trip), trainLength(q.trip)) + 0.03;
-      if ((d < 0.008 && p.pos.atStation === q.pos.atStation) || (!p.pos.atStation && !q.pos.atStation && d < len)) {
-        drop.add(score(q.trip) > score(p.trip) || (score(q.trip) === score(p.trip) && q.trip.idx < p.trip.idx) ? p : q);
-      }
-    });
+/* 一秒重算一次全部班次與股道，中間內插（見 motion.js 的 PosWindow）。force：班次換過，一定要重算 */
+let posWin = null, posKeep = null, posAt0 = 0, posGen = -1;
+function updatePositions(force) {
+  const m = curMin(), now = performance.now();
+  const fresh = !force && posWin && posGen === TRIP_GEN && posWin.covers(m) && now - posAt0 < 1500;
+  // 窗內有列車出現或消失就開新的窗，剛發車的列車才會馬上分到月台股道
+  if (fresh && !posWin.step(m)) {
+    S.positions = posWin.list.filter(e => e.pos && posKeep.has(e));
+    placeOnTracks(S.positions);
+    return;
   }
-  const live = drop.size ? list.filter(p => !drop.has(p)) : list;
-  // 2. 台鐵、高鐵：進站前從本線轉進月台股道，開出後再轉回本線（車站配置見 scene.js 的 stationLayout）。
-  //    同一站、同方向同時有好幾列在站內時各分一條月台股道；已經分到的不換，新進站的拿最小的空股道
-  const APP = 0.6, groups = new Map();
-  for (const p of live) {
-    const t = p.trip; t._stopAt = null;
-    if (t.sys !== 'TRA' && t.sys !== 'THSR') continue;
-    const st = stopNear(t, p.pos, APP); if (!st) continue;
-    const node = t.nodes[st.i], ref = NODE_REF.get(node.id) ?? (NODE_REF.set(node.id, p.pos.heading), p.pos.heading);
-    let dh = Math.abs(p.pos.heading - ref) % (2 * Math.PI); if (dh > Math.PI) dh = 2 * Math.PI - dh;
-    const key = node.id + '|' + t.sys + '|' + (dh < Math.PI / 2 ? 1 : 0);
-    t._stopAt = { node, d: st.d, key, kS: t.cum[st.i] };
-    let g = groups.get(key); if (!g) groups.set(key, g = []); g.push(t);
-  }
-  for (const g of groups.values()) {
-    const n = Math.max(1, stationTracks(g[0]._stopAt.node, g[0])), used = new Set();
-    // 先保留已經分到股道的（車站相同才算），再分給新來的
-    for (const t of g) if (t._slotKey === t._stopAt.key && t._slot && !used.has(t._slot) && t._slot <= n) used.add(t._slot); else t._slotKey = null;
-    for (const t of g) {
-      if (t._slotKey === t._stopAt.key) continue;
-      let sl = 1; while (used.has(sl) && sl < n) sl++;
-      used.add(sl); t._slot = sl; t._slotKey = t._stopAt.key;
-    }
-  }
-  for (const p of live) {
-    const t = p.trip;
-    if (!t._stopAt) { t._sid = 0; t._turn = null; t._slot = 0; t._slotKey = null; continue; }
-    // 跟 scene.js 的 platformTrack 同一條轉轍曲線：月台前後 120 m 從本線轉過去
-    const Lay = stationLayout(t._stopAt.node, t), kS = t._stopAt.kS, len = trainLength(t), km = p.pos.km;
-    const u = Math.min(1, Math.max(0, Math.min((km - (kS - len - 0.136)) / 0.12, (kS + 0.136 - km) / 0.12))), sm = u * u * (3 - 2 * u);
-    const dT = Lay.T[Math.min(t._slot, Lay.n)] - Lay.T[0];
-    t._sid = dT * sm; // 車頭的位置；每節車廂在 sideOffset 依 _turn 各自算
-    t._turn = { k0: kS - len - 0.136, k1: kS + 0.136, r: 0.12, d: dT };
-    if (SLOT_MEM.size > 3000) SLOT_MEM.clear();
-    SLOT_MEM.set(t.idx + '|' + t._stopAt.node.id, Math.min(t._slot, Lay.n));
-  }
-  void dt;
-  return live;
+  posWin = new PosWindow(TRIPS, m, Math.max(1, S.speed) / 60, tripPos, t => DELAY_RAMP.has(t));
+  posAt0 = now; posGen = TRIP_GEN;
+  S.positions = untangle(posWin.list.filter(e => e.pos), S.follow);
+  posKeep = new Set(S.positions);
 }
 let lastCars = 0, lastDots = 0, bgLights = [];
 function pushTrains(force) {
@@ -1718,7 +1651,7 @@ function afterTripsChanged() {
     }
     if (same) S.follow = same; else unfollow();
   }
-  updatePositions(); pushTrains(); renderClock(); renderCaption(true);
+  updatePositions(true); pushTrains(); renderClock(); renderCaption(true);
 }
 async function connectTDX(cred, quiet) {
   const gen = ++tdxGen, isCurrent = () => gen === tdxGen;
@@ -1901,6 +1834,7 @@ function stepTrains(now) {
   const zNow = S.mapReady ? map.getZoom() : 0;
   const pushGap = S.follow ? 100 : zNow < 9 ? 1000 : zNow < 12 ? 500 : zNow < 13.5 ? 200 : 100;
   S.camMoved = false; S.focusMoved = false;
+  stepDelays(now); // 先推進誤點的漸變，這一格後面算的位置才會一致
   if (now - lastPush > pushGap) {
     updatePositions(); pushTrains(); lastPush = now;
     // 列車抵達終點：漫遊時換下一列
