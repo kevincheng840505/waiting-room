@@ -51,7 +51,7 @@ const AIRLINES = { CI:'華航', BR:'長榮', JX:'星宇', AE:'華信', B7:'立�
 // 其他航空公司尾翼顏色
 const TAIL_OLD = { CI:'#D9667E', AE:'#D9667E', BR:'#2F7D5A', B7:'#2F7D5A', JX:'#B89660', IT:'#F2B134', CX:'#1E6F6A', JL:'#C8102E', NH:'#1E3F8F', KE:'#5FA8D3', SQ:'#F1A51E', TG:'#5B2C83', VN:'#1C6E8C', MM:'#C9418F', UA:'#1D3E78' };
 
-const AIR = { gen: 0, flights: [], live: false, status: '', on: store.get('planes', true), loadAt: 0, layers: false, last: 0, seen: new Map() };
+const AIR = { gen: 0, flights: [], live: false, status: '', on: store.get('planes', true), layers: false, last: 0, seen: new Map() };
 
 /* ---------- 平面座標（公里，北為 +y） ---------- */
 const AKX = 111.32 * Math.cos(23.7 / DEG), AKY = 110.57;
@@ -205,7 +205,6 @@ function estimateFlights() {
 }
 async function loadFlights() {
   const cred = TDX_CRED;
-  AIR.loadAt = Date.now();
   const gen = ++AIR.gen;
   const d0 = dayStart(Date.now());
   const toMin = s => { const t = Date.parse(String(s).length <= 16 ? s + ':00+08:00' : s); return isNaN(t) ? null : (t - d0) / 60000; };
@@ -642,7 +641,7 @@ function planeSpot() {
     return;
   }
 }
-setInterval(planeSpot, 1000);
+Sched.every('plane-spot', 1000, planeSpot);
 
 
 /* ---------- 觀察起降：鏡頭跟著一架飛機，只在機場附近 ---------- */
@@ -947,7 +946,7 @@ airCap.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation();
   S.capOpen = !S.capOpen; store.set('capOpen', S.capOpen); renderAirCap(true);
 });
-setInterval(() => { if (AIR.watch) renderAirCap(); if (pickIsAir()) renderAirPick(); }, 1000);
+Sched.every('air-cap', 1000, () => { if (AIR.watch) renderAirCap(); if (pickIsAir()) renderAirPick(); });
 document.addEventListener('keydown', e => {
   if (!AIR.watch || e.target.matches('input, textarea')) return;
   if (e.key === 'Escape') { exitWatch(); e.stopImmediatePropagation(); }
@@ -961,10 +960,14 @@ document.addEventListener('keydown', e => {
   b.addEventListener('click', () => { AIR.on = !AIR.on; store.set('planes', AIR.on); b.setAttribute('aria-pressed', String(AIR.on)); setPlaneVis(); });
 })();
 // 上一次還在讀就不重複排（開頁和按下連線都會觸發）
-function reloadFlights() { if (AIR.loading) return; AIR.loading = true; loadFlights().catch(e => { console.warn(e); AIR.flights = estimateFlights(); }).finally(() => { AIR.loading = false; }); }
+// 失敗時回傳被拒絕的 Promise，排程會拉長間隔重試
+function reloadFlights() {
+  if (AIR.loading) return;
+  AIR.loading = true;
+  return loadFlights().then(() => { if (!AIR.live) throw new Error(AIR.status); })
+    .catch(e => { console.warn(e); AIR.flights = estimateFlights(); throw e; }).finally(() => { AIR.loading = false; });
+}
 AIR.flights = estimateFlights();
 // TDX 佇列會控制請求頻率，不必等太久；時刻表先排進佇列，航班隨後
-setTimeout(reloadFlights, 1500);
-// 航班時間會隨延誤更新：有金鑰時每 10 分鐘重新讀一次
-// 分頁在背景時不讀，回到前景後一分鐘內補讀
-setInterval(() => { if (!document.hidden && Date.now() - AIR.loadAt > 10 * 60e3 ) reloadFlights(); }, 60e3);
+// 航班時間會隨延誤更新：每 10 分鐘重新讀一次
+Sched.every('flights', 10 * 60e3, reloadFlights, { first: 1500, retry: 60e3, maxRetry: 10 * 60e3 });

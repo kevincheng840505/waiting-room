@@ -485,6 +485,14 @@ function dataBranch(name) {
 }
 const tdxFile = path => TDX_DATA + path.replace(/\//g, '_') + '.json';
 const TDX_CRED = { proxy: true };
+/* 台鐵誤點資料幾分鐘沒更新了；45 分鐘內（或夜間沒有列車、剛開始跑的 1:00～5:30）算正常，回傳 0。
+   看的是誤點那個檔案的時間，不是 meta.updated：其他資料抓成功時 updated 也會前進。跟 tools/check_tdx.py 同一套規則 */
+function staleDelayMin(meta, now) {
+  const h = (now / 3600e3 + 8) % 24, at = meta && meta.files && meta.files['v2_Rail_TRA_LiveTrainDelay.json'];
+  if (!at || (h >= 1 && h < 5.5)) return 0;
+  const min = Math.floor((now / 1000 - at) / 60);
+  return min > 45 ? min : 0;
+}
 const TDX = {
   token: null, exp: 0, status: '未連線', ok: false, lastDelay: null,
   async auth(id, secret) {

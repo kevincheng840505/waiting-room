@@ -516,7 +516,7 @@ function initMap() {
         'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 16, 6, 20, 90] } }, 'buildings');
     map.on('moveend', () => Facade.soon());
     // 鏡頭不動時，有列車開進附近另一條線也要補畫那條線的高架橋（key 沒變就什麼都不做）
-    setInterval(() => { if (!document.hidden && map.getZoom() >= FACADE_ZOOM) Facade.soon(); }, 4000);
+    Sched.every('facade', 4000, () => { if (map.getZoom() >= FACADE_ZOOM) Facade.soon(); });
     // 手機 GPU 撐不住時瀏覽器會收回 WebGL，畫面就停在最後一格；幾秒內沒恢復就重新載入頁面
     let glLost = null;
     map.on('webglcontextlost', () => { clearTimeout(glLost); glLost = setTimeout(() => location.reload(), 3000); });
@@ -1629,7 +1629,7 @@ function renderSkyPanel() {
 
 /* ---------- TDX ---------- */
 const tdxStatus = msg => { $('#tdxstatus').innerHTML = msg; };
-let delayTimer = null, tdxGen = 0;
+let tdxGen = 0, tdxFails = 0;
 const twDate = ms => new Date(ms + TW).toISOString().slice(0, 10);
 function afterTripsChanged() {
   // 班次重建後 TRIPS 內的物件已換新，跟車對象要找回同一車次
@@ -1655,7 +1655,7 @@ function afterTripsChanged() {
 }
 async function connectTDX(cred, quiet) {
   const gen = ++tdxGen, isCurrent = () => gen === tdxGen;
-  clearInterval(delayTimer);
+  Sched.cancel('delays'); Sched.cancel('tdx-retry');
   tdxStatus('連線中…');
   try {
     // 時刻表先排進 TDX 佇列，捷運資料緊接著排（以前要等時刻表、誤點都讀完才開始讀捷運）
@@ -1665,7 +1665,7 @@ async function connectTDX(cred, quiet) {
     const trips = await ttP;
     if (!isCurrent()) return;
     TDX.applyTimetables(trips);
-    TDX.ok = true; TDX.date = twDate(Date.now());
+    TDX.ok = true; TDX.date = twDate(Date.now()); tdxFails = 0;
     perfMark('台鐵高鐵當日時刻表套用');
     afterTripsChanged(); // 官方時刻表一到就換上，不等捷運
     tdxStatus(`已載入 ${trips.length} 班台鐵與高鐵當日時刻，正在讀即時誤點與捷運資料…`);
@@ -1678,33 +1678,25 @@ async function connectTDX(cred, quiet) {
     perfMark('捷運官方資料套用');
     const ml = metro ? metro.covered.size : 0;
     let upd = '';
-    try { const mt = await (await fetch(TDX_DATA + 'meta.json', { cache: 'no-cache' })).json(); if (mt.updated) upd = `（TDX 資料更新於 ${new Date(mt.updated * 1000 + TW).toISOString().slice(11, 16)}，約每 10 分鐘更新）`; } catch {}
+    try { const mt = await (await fetch(TDX_DATA + 'meta.json', { cache: 'no-cache' })).json(); if (mt.updated) upd = `（TDX 資料更新於 ${new Date(mt.updated * 1000 + TW).toISOString().slice(11, 16)}，約每 10 分鐘更新）`; const stale = staleDelayMin(mt, Date.now()); if (stale) upd += `<br>⚠ 台鐵即時誤點已經 ${stale} 分鐘沒有更新，畫面上的誤點可能不準。`; } catch {}
     if (!isCurrent()) return;
     tdxStatus(`已載入 ${trips.length} 班台鐵與高鐵當日時刻，${d} 列台鐵即時誤點` + (ml ? `；${ml} 條捷運／輕軌改用官方行駛時間與班距（${metro.trips.length} 班）。` : metro && metro.trips.length ? `；捷運依官方資料加開 ${metro.trips.length} 班區間車，全線仍用班表推估。` : '；捷運與輕軌沿用班表推估。') + upd);
-    delayTimer = setInterval(() => {
-      if (document.hidden) return; // 分頁在背景時不讀誤點，回到前景立刻補讀（見下方 visibilitychange）
+    // 每分鐘讀一次誤點，跨日就重新載入當日時刻；分頁在背景時暫停、回到前景立刻補讀，讀取失敗逐次拉長間隔（見 sched.js）
+    Sched.every('delays', 60e3, () => {
       const now = Date.now();
       if (twDate(now) !== TDX.date && minOfDay(now) >= 240) { connectTDX(cred, true); return; }
-      delayAt = now; TDX.loadDelays(cred, isCurrent).catch(() => {});
-    }, 60000);
+      return TDX.loadDelays(cred, isCurrent);
+    }, { retry: 60e3, maxRetry: 10 * 60e3 });
     afterTripsChanged();
   } catch (err) {
     if (!isCurrent()) return;
     TDX.ok = false;
     tdxStatus(err instanceof TypeError ? '讀不到 TDX 資料，請確認網路連線。目前繼續使用班表推估。' : esc(err.message) + '。目前改用班表推估，稍後會自動重試。');
     if (!quiet) console.warn(err);
-    setTimeout(() => { if (isCurrent() && !TDX.ok) connectTDX(cred, true); }, 3 * 60e3); // 資料暫時讀不到：三分鐘後再試
+    // 資料暫時讀不到：3 分鐘後再試，還是不行就 6、12、24 分鐘，最長 30 分鐘
+    Sched.after('tdx-retry', backoff(++tdxFails, 3 * 60e3, 30 * 60e3), () => { if (isCurrent() && !TDX.ok) connectTDX(cred, true); });
   }
 }
-// 回到前景：誤點超過一分鐘沒更新就馬上讀，跨日就重新載入當日時刻
-let delayAt = 0;
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !TDX.ok) return;
-  const cred = TDX_CRED;
-  const now = Date.now();
-  if (twDate(now) !== TDX.date && minOfDay(now) >= 240) connectTDX(cred, true);
-  else if (now - delayAt > 60e3) { delayAt = now; const g = tdxGen; TDX.loadDelays(cred, () => g === tdxGen).catch(() => {}); }
-});
 
 /* ---------- 開場 ---------- */
 function closeIntro(then) {
@@ -1891,7 +1883,7 @@ if (PERF) {
     }
   });
   const draw = () => { if (!fold) el.textContent = text(false); };
-  setInterval(draw, 1000); draw();
+  Sched.every('perf', 1000, draw); draw();
 }
 
 /* ---------- 啟動 ---------- */
