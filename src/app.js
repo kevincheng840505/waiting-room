@@ -562,6 +562,7 @@ function initMap() {
   map.on('sourcedata', e => { if (e.sourceId === 'sat' && e.tile && e.tile.state === 'loaded') satOk = true; });
   map.on('error', e => {
     if (e && e.sourceId === 'sat' && Basemap.src === 'nlsc' && !satOk && ++satErr >= 4) Basemap.fail();
+    if (e && e.sourceId === 'trains') { const t = map.getSource('trains'); if (t) t.sent = null; } // 差異更新失敗：下次整份重送
     console.warn('地圖資源載入失敗', e && e.error && e.error.message);
   });
 }
@@ -1005,7 +1006,7 @@ function pushTrains(force) {
   for (const { trip, pos } of S.positions) {
     const isSel = trip === sel;
     const ll = unproj(pos.x, pos.y);
-    pts.push({ type: 'Feature', properties: { idx: trip.idx, color: trip.color, sel: isSel, g: sysGroup(trip.sys) }, geometry: { type: 'Point', coordinates: ll } });
+    pts.push({ id: trip.idx, ll, color: trip.color, sel: isSel, g: sysGroup(trip.sys) });
     if (isSel || ll[0] < W || ll[0] > E || ll[1] < Sb || ll[1] > N) continue;
     if (fll && S.nearby.length < 6 && Math.abs(ll[0] - fll[0]) < 0.008 && Math.abs(ll[1] - fll[1]) < 0.007) { S.nearby.push(trip); continue; }
     near.push({ trip, pos, d: (ll[0] - c.lng) ** 2 + (ll[1] - c.lat) ** 2 });
@@ -1027,11 +1028,18 @@ function pushTrains(force) {
     TrainGL.bg = bg.map(n => n.trip);
   } else if (z < CAR_ZOOM - 0.3 && lastCars) { TrainGL.set('cars', []); TrainGL.bg = []; lastCars = 0; S.carsKey = ''; }
   // 圓點圖層近看時不顯示，降低更新頻率
-  if (force || z < CAR_ZOOM + 0.6 || performance.now() - lastDots > 1000) { map.getSource('trains').setData({ type: 'FeatureCollection', features: pts }); lastDots = performance.now(); }
+  if (force || z < CAR_ZOOM + 0.6 || performance.now() - lastDots > 1000) { pushDots(pts, z); lastDots = performance.now(); }
   if (!doLights) bgLights = [];
   if (doLights || S.hadLights) pushLights();
   S.hadLights = doLights;
   pushFocusIfChanged(force);
+}
+// 列車圓點：只送有變的（新出現、開走、移動超過四分之一個像素、換選取），都沒變就不送，地圖也不必重畫
+function pushDots(dots, z) {
+  const src = map.getSource('trains');
+  if (!src.sent) { src.sent = new Map(); src.setData({ type: 'FeatureCollection', features: dots.map(dotFeature) }); diffDots(src.sent, dots); return; }
+  const diff = diffDots(src.sent, dots, 360 / (512 * 2 ** z) / 4);
+  if (diff) src.updateData(diff);
 }
 function pushLights() {
   const out = bgLights.slice();
@@ -1871,10 +1879,21 @@ document.addEventListener('keydown', e => {
 
 /* ---------- 主迴圈 ---------- */
 let last = performance.now(), lastPush = 0, lastUi = 0;
+// 整個網站只有這一個 requestAnimationFrame 迴圈；順序固定：飛機 → 指揮台 → 列車與鏡頭
 function frame(now) {
   // 先排下一格：要排在地圖自己的重繪之前，下一格才會先輪到這裡
   requestAnimationFrame(frame);
-  if (!paceOk(now)) return; // 畫質限幀：這一格跳過
+  const ok = paceOk(now); // 畫質限幀：false 表示這一格跳過
+  if (ok) runStep(stepPlanes, now);
+  runStep(hudFrame, now); // 跑馬燈要每一格捲，不受限幀影響；裡面各項有自己的更新間隔
+  if (ok) runStep(stepTrains, now);
+}
+// 其中一步出錯不能讓其他步驟跟著停；同一個錯誤只印一次，不會每秒洗 60 行
+const stepErrs = new Set();
+function runStep(fn, now) {
+  try { fn(now); } catch (e) { const k = fn.name + e; if (!stepErrs.has(k)) { stepErrs.add(k); console.error(e); } }
+}
+function stepTrains(now) {
   const dt = Math.min(1000, now - last); last = now;
   if (S.playing) { if (S.live && S.speed === 1) S.simMs = Date.now(); else S.simMs += dt * S.speed; }
   // 拉遠時列車一秒只移動不到一個像素：每 0.1 秒重送一次列車資料，整張地圖就得一直重畫，手機很吃力。
@@ -1962,4 +1981,5 @@ async function boot() {
   store.set('tdx', {}); // 以前存在瀏覽器裡的個人金鑰不再使用，清掉
   connectTDX(TDX_CRED, true);
 }
-boot();
+// 等後面的程式（城市、飛機、指揮台）都執行過再開始：軌道資料如果先到，地圖就緒時 City 可能還不存在，建築會整個不畫
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

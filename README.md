@@ -56,6 +56,7 @@ GitHub Pages 是公開的靜態網站，放在前端的金鑰任何人都看得�
 | --- | --- |
 | `src/data.js` | 車站座標、路線、車種與停靠規則 |
 | `src/engine.js` | 路網圖、班表推估、列車位置計算、TDX 介接 |
+| `src/motion.js` | 列車動態的純計算（可在 Node 測試） |
 | `src/app.js` | MapLibre 3D 地圖、跟車鏡頭、漫遊、選車 |
 | `src/city.js` | 真實建物輪廓（每張圖磚一個網格、自己的 WebGL 著色器畫外牆與窗燈）、地標精模 |
 | `src/sound.js` | 環境音：雨聲、雷聲、到站提示音（Web Audio 即時合成） |

@@ -590,10 +590,8 @@ function setPlaneVis() {
   for (const l of ['plane-dot', 'plane-shadow']) try { map.setLayoutProperty(l, 'visibility', AIR.on ? 'visible' : 'none'); } catch {}
 }
 
-let airRaf = 0;
+// 由主迴圈（app.js 的 frame）每一格呼叫，已經限幀
 function stepPlanes(now) {
-  airRaf = requestAnimationFrame(stepPlanes);
-  if (!paceOk(now)) return; // 畫質限幀，與主迴圈同一格判斷
   if (!AIR.layers) { ensureLayers(); return; }
   if (!AIR.on) { PlaneGL.draw = []; return; }
   const z = map.getZoom(), near = z >= 11, m = curMin();
@@ -626,7 +624,6 @@ function stepPlanes(now) {
   }
   if (!near || shadow || AIR.ptsAt === undefined || now - AIR.ptsAt > 5000) { map.getSource('plane-pts').setData({ type: 'FeatureCollection', features: pts }); AIR.ptsAt = now; }
 }
-requestAnimationFrame(stepPlanes);
 
 /* 跟拍的列車附近有低空飛機飛過時，打上一行字幕 */
 function planeSpot() {

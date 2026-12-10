@@ -11,7 +11,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent
 src = root / "src"
-PARTS = [("GEO", "geo.json"), ("DATA", "data.js"), ("ENGINE", "engine.js"), ("SOUND", "sound.js"), ("RADIO", "radio.js"), ("MODELS", "models.js"), ("BLEND", "blend.js"), ("SCENE", "scene.js"), ("APP", "app.js"), ("CITY", "city.js"), ("EXTRAS", "extras.js"), ("AIR", "air.js"), ("HUD", "hud.js")]
+PARTS = [("GEO", "geo.json"), ("DATA", "data.js"), ("ENGINE", "engine.js"), ("SOUND", "sound.js"), ("RADIO", "radio.js"), ("MODELS", "models.js"), ("BLEND", "blend.js"), ("SCENE", "scene.js"), ("MOTION", "motion.js"), ("APP", "app.js"), ("CITY", "city.js"), ("EXTRAS", "extras.js"), ("AIR", "air.js"), ("HUD", "hud.js")]
 
 
 def esbuild():
