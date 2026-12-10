@@ -35,7 +35,7 @@
 - **讀不到 TDX 時**：依各營運單位班型推估時刻（班表推估），台鐵誤點為模擬值，三分鐘後自動重試。
 - 縣市底圖來自 [taiwan-atlas](https://www.npmjs.com/package/taiwan-atlas)（內政部資料）。
 - 軌道線形與車站位置來自 [OpenStreetMap](https://www.openstreetmap.org/copyright)（ODbL），由 GitHub Actions（`.github/workflows/rail-data.yml`）每月執行 `tools/fetch_rail.py` 下載並轉成 `data/rail.json`。找不到合理軌道的區間會改畫站間直線。
-- 建物外框與高度來自 OpenStreetMap（經 OpenFreeMap 向量圖磚，ODbL）；OSM 還沒畫到的房子用 [Overture Maps](https://overturemaps.org/) 2026-11-18 版的開放建物資料補上（非 OSM 來源，含 Google／Microsoft 衛星影像辨識外框，ODbL，`tools/buildings.py` 產生 `bld/`，網址加 `?bld=0` 可關掉）；地標的位置、高度與外框取自 OpenStreetMap（經 [Overture Maps](https://overturemaps.org/) 2026-11-18 版，ODbL），造型依公開照片簡化自製。
+- 建物外框與高度來自 OpenStreetMap（經 OpenFreeMap 向量圖磚，ODbL）；OSM 還沒畫到的房子用 [Overture Maps](https://overturemaps.org/) 2026-11-18 版的開放建物資料補上（非 OSM 來源，含 Google／Microsoft 衛星影像辨識外框，ODbL，`tools/buildings.py` 產生，放在 `bld-data` 分支，網址加 `?bld=0` 可關掉）；地標的位置、高度與外框取自 OpenStreetMap（經 [Overture Maps](https://overturemaps.org/) 2026-11-18 版，ODbL），造型依公開照片簡化自製。
 - 地圖：[MapLibre GL JS](https://maplibre.org/)，向量圖磚 [OpenFreeMap](https://openfreemap.org/)，地形高程 [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)（AWS Open Data）。
 
 ## 內建 TDX（GitHub Actions 定時抓資料）
@@ -91,6 +91,21 @@ python3 tools/blender/build.py      # 全部重做；也可以只做部分，例
 ```
 
 `models/glb/` 另外會輸出每個模型的 GLB 檔，可以直接拖進 Blender 或其他 3D 檢視器看（不放進 repo）。
+
+### 補充建物資料（bld-data 分支）
+
+補充建物圖磚（`bld/index.json`、`bld/13/<x>/<y>.bin`，1,440 個檔、約 18 MB）放在 `bld-data` 分支，main 只放程式。
+網站從 `https://raw.githubusercontent.com/kevincheng840505/waiting-room/bld-data/bld/` 讀（`src/city.js` 的 `EX_BASES`），跟 TDX 資料同一種做法；讀不到時改讀網站自己的 `bld/`。
+更新資料時（Overture 出新版）：
+
+```sh
+python3 tools/buildings.py          # 在 main 產生 bld/（.gitignore 會略過）
+git worktree add ../bld-data bld-data
+rm -rf ../bld-data/bld && cp -r bld ../bld-data/
+cd ../bld-data && git add -A && git commit -m "更新補充建物" && git push origin bld-data
+```
+
+`bld-data` 分支不能刪，刪了線上的補充建物就會消失。
 
 ## 部署（GitHub Pages）
 

@@ -1582,11 +1582,11 @@ async function tdxFetch(url, ms, what, opt) {
 /* 內建 TDX：金鑰放在 GitHub 的 Secrets，由 GitHub Actions（.github/workflows/tdx-data.yml）每 10 分鐘
    抓一次資料存到 tdx-data 分支；網站直接讀那些靜態檔，訪客不用金鑰，也不經過任何其他伺服器。
    網址加 ?tdxdata=… 可以改讀別的位置 */
-const TDX_DATA = (new URLSearchParams(location.search).get('tdxdata')) || tdxDataBase();
-// 放在 GitHub Pages 時依網址找出 repo（改名也不用改程式），其他主機用預設 repo
-function tdxDataBase() {
+const TDX_DATA = (new URLSearchParams(location.search).get('tdxdata')) || dataBranch('tdx-data');
+// 資料分支（tdx-data、bld-data）的網址。放在 GitHub Pages 時依網址找出 repo（改名也不用改程式），其他主機用預設 repo
+function dataBranch(name) {
   const m = /^([\w-]+)\.github\.io$/i.exec(location.hostname), repo = location.pathname.split('/')[1];
-  return m && repo ? `https://raw.githubusercontent.com/${m[1]}/${repo}/tdx-data/` : 'https://raw.githubusercontent.com/kevincheng840505/waiting-room/tdx-data/';
+  return `https://raw.githubusercontent.com/${m && repo ? m[1] + '/' + repo : 'kevincheng840505/waiting-room'}/${name}/`;
 }
 const tdxFile = path => TDX_DATA + path.replace(/\//g, '_') + '.json';
 const TDX_CRED = { proxy: true };
@@ -6024,12 +6024,20 @@ const City = (() => {
 
   /* ---------- OSM 沒畫到的建物 ----------
      鄉鎮的房子 OSM 常常只畫了一兩成；Overture Maps 的開放建物資料（ODbL，含衛星影像辨識的房屋外框）
-     把不是 OSM 來源的那些另外存成 z13 圖磚（tools/buildings.py 產生 bld/13/x/y.bin），跟 OSM 的一起拉成 3D。 */
-  const EX = { idx: null, z: 13, q: 16384, files: new Map() };
+     把不是 OSM 來源的那些另外存成 z13 圖磚（tools/buildings.py 產生 bld/13/x/y.bin），跟 OSM 的一起拉成 3D。
+     圖磚約 18 MB，放在 bld-data 分支，不放 main；讀不到那個分支時改讀網站自己的 bld/（例如本機開發）。
+     網址加 ?blddata=… 可以改讀別的位置（結尾要有 /） */
+  const EX = { idx: null, z: 13, q: 16384, files: new Map(), base: '' };
+  const EX_BASES = [q.get('blddata') || dataBranch('bld-data') + 'bld/', 'bld/'];
+  async function exOpen() {
+    for (const base of EX_BASES) {
+      try { const r = await fetch(base + 'index.json', { cache: 'force-cache' }); if (r.ok) { const j = await r.json(); EX.base = base; return j; } } catch {}
+    }
+    return null;
+  }
   function exIndex() {
     if (EX.idx || EX.loading || q.get('bld') === '0') return;
-    EX.loading = fetch('bld/index.json', { cache: 'force-cache' }).then(r => r.ok ? r.json() : null)
-      .then(j => { EX.idx = new Set(((j && j.tiles) || []).map(([a, b]) => a + ',' + b)); if (j) { EX.z = j.z; EX.q = j.q; } })
+    EX.loading = exOpen().then(j => { EX.idx = new Set(((j && j.tiles) || []).map(([a, b]) => a + ',' + b)); if (j) { EX.z = j.z; EX.q = j.q; } })
       .catch(() => { EX.idx = new Set(); });
   }
   // 圖磚要用的補充資料：null 表示沒有，'wait' 表示還在下載
@@ -6042,7 +6050,7 @@ const City = (() => {
     let F = EX.files.get(key);
     if (!F) {
       F = { state: 'wait', x: ex, y: ey, z: EX.z, q: EX.q, list: null, used: 0 }; EX.files.set(key, F);
-      fetch(`bld/${EX.z}/${ex}/${ey}.bin`, { cache: 'force-cache' }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
+      fetch(`${EX.base}${EX.z}/${ex}/${ey}.bin`, { cache: 'force-cache' }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
         .then(async buf => {
           let u = new Uint8Array(buf);
           if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
