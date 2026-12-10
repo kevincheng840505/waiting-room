@@ -32,11 +32,11 @@
 ## 資料
 
 - **TDX 即時（內建）**：訪客不用自己的金鑰。網站讀 GitHub Actions 定時從 [TDX](https://tdx.transportdata.tw/) 抓下來的資料（見下方），台鐵與高鐵改用當日官方時刻表（`v3/Rail/TRA/DailyTrainTimetable/Today`、`v2/Rail/THSR/DailyTimetable/Today`），台鐵套用即時誤點（約每 10 分鐘更新，`v2/Rail/TRA/LiveTrainDelay`），捷運與輕軌改用官方站間行駛時間、班距與首末班車（`v2/Rail/Metro/{S2STravelTime,Frequency,FirstLastTimetable}/{TRTC,TYMC,TMRT,KRTC,KLRT}`，含北捷的區間車路線），並每 5 分鐘讀取營運通阻（`v3/Rail/TRA/Alert`、`v2/Rail/THSR/AlertInfo`、`v2/Rail/Metro/Alert/{TRTC,TYMC,TMRT,KRTC,KLRT}`）。
-- **讀不到 TDX 時**：依各營運單位班型推估時刻（班表推估），台鐵誤點為模擬值，三分鐘後自動重試。
+- **讀不到 TDX 時**：依各營運單位班型推估時刻（班表推估），台鐵誤點為模擬值，3 分鐘後自動重試，連續失敗就拉長到 6、12、24、30 分鐘。
 - 縣市底圖來自 [taiwan-atlas](https://www.npmjs.com/package/taiwan-atlas)（內政部資料）。
 - 軌道線形與車站位置來自 [OpenStreetMap](https://www.openstreetmap.org/copyright)（ODbL），由 GitHub Actions（`.github/workflows/rail-data.yml`）每月執行 `tools/fetch_rail.py` 下載並轉成 `data/rail.json`。找不到合理軌道的區間會改畫站間直線。
-- 建物外框與高度來自 OpenStreetMap（經 OpenFreeMap 向量圖磚，ODbL）；OSM 還沒畫到的房子用 [Overture Maps](https://overturemaps.org/) 2026-11-18 版的開放建物資料補上（非 OSM 來源，含 Google／Microsoft 衛星影像辨識外框，ODbL，`tools/buildings.py` 產生 `bld/`，網址加 `?bld=0` 可關掉）；地標的位置、高度與外框取自 OpenStreetMap（經 [Overture Maps](https://overturemaps.org/) 2026-11-18 版，ODbL），造型依公開照片簡化自製。
-- 地圖：[MapLibre GL JS](https://maplibre.org/)，向量圖磚 [OpenFreeMap](https://openfreemap.org/)，地形高程 [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)（AWS Open Data）。
+- 建物外框與高度來自 OpenStreetMap（經 OpenFreeMap 向量圖磚，ODbL）；OSM 還沒畫到的房子用 [Overture Maps](https://overturemaps.org/) 2026-11-18 版的開放建物資料補上（非 OSM 來源，含 Google／Microsoft 衛星影像辨識外框，ODbL，`tools/buildings.py` 產生，放在 `bld-data` 分支，網址加 `?bld=0` 可關掉）；地標的位置、高度與外框取自 OpenStreetMap（經 [Overture Maps](https://overturemaps.org/) 2026-11-18 版，ODbL），造型依公開照片簡化自製。
+- 地圖：[MapLibre GL JS](https://maplibre.org/) 4.7.1（從 unpkg 載入並檢查 SRI，失敗時用 `vendor/` 裡的同一版；升級時兩邊和 `src/template.html` 的 `integrity` 要一起換），向量圖磚 [OpenFreeMap](https://openfreemap.org/)，地形高程 [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/)（AWS Open Data）。
 
 ## 內建 TDX（GitHub Actions 定時抓資料）
 
@@ -48,14 +48,23 @@ GitHub Pages 是公開的靜態網站，放在前端的金鑰任何人都看得�
 
 代價是即時誤點約 10～15 分鐘更新一次（GitHub 排程常會晚幾分鐘），而不是每分鐘。
 
+抓資料失敗時：
+
+- 每一輪（`tools/tdx_round.sh`）失敗會在執行紀錄印警告，並把原因寫進 `tdx-data` 分支的 `status.json`；那次接力結束時還沒恢復，工作會變紅。
+- 連續失敗 3 輪或金鑰被拒時啟動 `.github/workflows/tdx-watch.yml`，開一則標題為「TDX 資料更新失敗」的 issue，恢復後自動關閉。
+- 判斷標準是台鐵誤點檔案（`meta.json` 的 `files`）超過 45 分鐘沒更新，1:00～5:30 不判斷（`tools/check_tdx.py`）。網站的設定面板也會顯示警告。
+- 拿不到 `tdx-data` 上的舊資料時那一輪不抓也不推，不會用不完整的資料蓋掉舊的。
+
 ## 開發
 
 整個網站是單一靜態檔 `index.html`，由 `src/` 組成：
 
 | 檔案 | 內容 |
 | --- | --- |
+| `src/sched.js` | 全站定時工作的排程（背景暫停、失敗退避） |
 | `src/data.js` | 車站座標、路線、車種與停靠規則 |
 | `src/engine.js` | 路網圖、班表推估、列車位置計算、TDX 介接 |
+| `src/motion.js` | 列車動態的純計算（可在 Node 測試） |
 | `src/app.js` | MapLibre 3D 地圖、跟車鏡頭、漫遊、選車 |
 | `src/city.js` | 真實建物輪廓（每張圖磚一個網格、自己的 WebGL 著色器畫外牆與窗燈）、地標精模 |
 | `src/sound.js` | 環境音：雨聲、雷聲、到站提示音（Web Audio 即時合成） |
@@ -70,11 +79,20 @@ GitHub Pages 是公開的靜態網站，放在前端的金鑰任何人都看得�
 | `src/template.html` | 版面與樣式 |
 | `src/geo.json` | 縣市輪廓（由 `tools/geo.py` 從 taiwan-atlas 轉出） |
 
-修改 `src/` 後執行：
+修改 `src/` 後執行（需要 Node.js，JS 與 CSS 用 esbuild 壓縮；`--no-minify` 可輸出沒壓縮的版本方便除錯）：
 
 ```sh
+npm ci               # 第一次：安裝 esbuild
 python3 build.py
 ```
+
+### 測試
+
+```sh
+npm test             # 單元測試與 index.html 檢查（Node 內建的測試工具，不用另外安裝）
+```
+
+`tests/helper.js` 把 `src/engine.js`、`src/motion.js` 放進 Node 執行，配一個五站的小路網。開 PR 時 GitHub Actions（`.github/workflows/test.yml`）會重新組一次 `index.html`、跑測試，並檢查提交的 `index.html` 和 `src/` 一致（改了 `src/` 忘了執行 `build.py` 會失敗）。
 
 ### 3D 模型（Blender）
 
@@ -91,6 +109,21 @@ python3 tools/blender/build.py      # 全部重做；也可以只做部分，例
 ```
 
 `models/glb/` 另外會輸出每個模型的 GLB 檔，可以直接拖進 Blender 或其他 3D 檢視器看（不放進 repo）。
+
+### 補充建物資料（bld-data 分支）
+
+補充建物圖磚（`bld/index.json`、`bld/13/<x>/<y>.bin`，1,440 個檔、約 18 MB）放在 `bld-data` 分支，main 只放程式。
+網站從 `https://raw.githubusercontent.com/kevincheng840505/waiting-room/bld-data/bld/` 讀（`src/city.js` 的 `EX_BASES`），跟 TDX 資料同一種做法；讀不到時改讀網站自己的 `bld/`。
+更新資料時（Overture 出新版）：
+
+```sh
+python3 tools/buildings.py          # 在 main 產生 bld/（.gitignore 會略過）
+git worktree add ../bld-data bld-data
+rm -rf ../bld-data/bld && cp -r bld ../bld-data/
+cd ../bld-data && git add -A && git commit -m "更新補充建物" && git push origin bld-data
+```
+
+`bld-data` 分支不能刪，刪了線上的補充建物就會消失。
 
 ## 部署（GitHub Pages）
 

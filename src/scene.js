@@ -78,7 +78,7 @@ function sideOffset(trip, km) {
     const L = liveryOf(trip);
     trip._side = (LEFT_HAND[trip.sys] ? -1 : 1) * (L.w * EX / 2 + 0.9) / 1000; // 上下行之間留 1.8 m，彎道上平滑過的中心線偏一點也不會擦到
   }
-  // 停站的列車（app.js 的 untangle）轉進月台股道。有給 km 時每節車廂各自沿轉轍曲線算，車尾才會跟著車頭轉過去
+  // 停站的列車（motion.js 的 assignTracks）轉進月台股道。有給 km 時每節車廂各自沿轉轍曲線算，車尾才會跟著車頭轉過去
   let sid = trip._sid;
   const T = trip._turn;
   if (T && km != null) { const u = Math.min(1, Math.max(0, Math.min((km - T.k0) / T.r, (T.k1 - km) / T.r))); sid = T.d * u * u * (3 - 2 * u); }

@@ -105,15 +105,22 @@ for (const L of LINES) {
 function shortestPath(fromId, toId) {
   if (fromId === toId) return [fromId];
   const D = new Map([[fromId, 0]]), P = new Map(), done = new Set();
-  const q = [[0, fromId]];
+  // 二元堆積（最小的在 q[0]）
+  const q = [];
+  const push = x => { let i = q.push(x) - 1; while (i) { const p = (i - 1) >> 1; if (q[p][0] <= x[0]) break; q[i] = q[p]; i = p; } q[i] = x; };
+  const pop = () => {
+    const top = q[0], x = q.pop(), n = q.length;
+    if (n) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && q[c + 1][0] < q[c][0]) c++; if (q[c][0] >= x[0]) break; q[i] = q[c]; i = c; } q[i] = x; }
+    return top;
+  };
+  push([0, fromId]);
   while (q.length) {
-    q.sort((a, b) => a[0] - b[0]);
-    const [d, u] = q.shift();
+    const [d, u] = pop();
     if (done.has(u)) continue; done.add(u);
     if (u === toId) break;
     for (const e of ADJ.get(u)) {
       const nd = d + e.d;
-      if (nd < (D.get(e.to) ?? Infinity)) { D.set(e.to, nd); P.set(e.to, u); q.push([nd, e.to]); }
+      if (nd < (D.get(e.to) ?? Infinity)) { D.set(e.to, nd); P.set(e.to, u); push([nd, e.to]); }
     }
   }
   if (!P.has(toId)) return null;
@@ -141,6 +148,7 @@ function routeThrough(sys, waypoints) {
 function hash(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return ((h >>> 0) % 100000) / 100000; }
 
 const TRIPS = [];
+let TRIP_GEN = 0; // 班次每次整批換掉就加一
 const NODE_TRIPS = new Map(); // node.id -> [[trip, idx]]
 
 /* 由車站序列與停站規則產生時刻
@@ -323,8 +331,9 @@ function genAFR() {
 function resetTrips(keep) {
   // keep: 保留的系統（例如以 TDX 取代台鐵時保留其他系統）
   const kept = TRIPS.filter(t => keep && keep(t));
-  TRIPS.length = 0; NODE_TRIPS.clear();
+  TRIPS.length = 0; NODE_TRIPS.clear(); TRIP_GEN++; DELAY_RAMP.clear();
   kept.forEach(registerTrip);
+  for (const t of kept) if (t.liveDelay != null && t.delay !== t.liveDelay) DELAY_RAMP.add(t); // 漸變到一半的繼續
 }
 
 function generateAll() {
@@ -375,19 +384,30 @@ function easePos(f, aS, aE) {
 /* 快照之間平滑銜接：TDX 誤點每 10 分鐘才更新一次，直接套用新數字，列車會瞬間往前跳或往後退。
    改成慢慢追上：誤點變多時列車放慢（以原速約 25% 前進，或在月台多停一下），絕不倒退；
    誤點變少時加速追上。差太多（例如剛載入、換日）才直接套用 */
-function shownDelay(trip) {
-  const tgt = trip.liveDelay, now = performance.now();
-  if (trip._dShown == null) { trip._dShown = tgt; trip._dAt = now; return tgt; }
-  const dt = Math.min(5, (now - trip._dAt) / 60000); trip._dAt = now;
-  let d = trip._dShown;
-  if (Math.abs(tgt - d) > 20) d = tgt;
-  else if (tgt > d) d = Math.min(tgt, d + dt * 0.75);
-  else if (tgt < d) d = Math.max(tgt, d - dt * 1.5);
-  return (trip._dShown = d);
+// 從 from 開始往 to 漸變，過了 min 分鐘後的誤點
+function rampDelay(from, to, min) {
+  if (Math.abs(to - from) > 20) return to;
+  return to > from ? Math.min(to, from + min * 0.75) : Math.max(to, from - min * 1.5);
+}
+/* trip.liveDelay 是 TDX 最新的誤點，trip.delay 是畫面上用的（漸變中的）。只有這兩個函式會改 trip.delay：
+   位置計算（tripPos）本身不看現在幾點、不改任何誤點，同樣的班次與分鐘一定得到同樣的位置，才能內插與測試 */
+const DELAY_RAMP = new Set(); // 正在漸變的班次
+function setLiveDelay(trip, d, now = performance.now()) {
+  const first = trip.liveDelay == null;
+  trip.liveDelay = d;
+  if (first) trip.delay = d; // 剛載入：直接套用
+  else if (trip.delay !== d) { trip._ramp = { from: trip.delay, at: now }; DELAY_RAMP.add(trip); return; }
+  DELAY_RAMP.delete(trip);
+}
+// 主迴圈每一格呼叫一次
+function stepDelays(now = performance.now()) {
+  for (const t of DELAY_RAMP) {
+    t.delay = rampDelay(t._ramp.from, t.liveDelay, Math.max(0, now - t._ramp.at) / 60000);
+    if (t.delay === t.liveDelay) DELAY_RAMP.delete(t);
+  }
 }
 /* 回傳 {x,y,heading,seg,atStation,nodeIdx} 或 null；m 為「營運日分鐘數」 */
 function tripPosAt(trip, m) {
-  if (trip.live && trip.liveDelay != null) trip.delay = shownDelay(trip);
   const n = trip.nodes.length;
   const first = effTime(trip, 0, 'dep'), last = effTime(trip, n - 1, 'arr');
   if (m < first || m > last) return null;
@@ -457,14 +477,22 @@ async function tdxFetch(url, ms, what, opt) {
 /* 內建 TDX：金鑰放在 GitHub 的 Secrets，由 GitHub Actions（.github/workflows/tdx-data.yml）每 10 分鐘
    抓一次資料存到 tdx-data 分支；網站直接讀那些靜態檔，訪客不用金鑰，也不經過任何其他伺服器。
    網址加 ?tdxdata=… 可以改讀別的位置 */
-const TDX_DATA = (new URLSearchParams(location.search).get('tdxdata')) || tdxDataBase();
-// 放在 GitHub Pages 時依網址找出 repo（改名也不用改程式），其他主機用預設 repo
-function tdxDataBase() {
+const TDX_DATA = (new URLSearchParams(location.search).get('tdxdata')) || dataBranch('tdx-data');
+// 資料分支（tdx-data、bld-data）的網址。放在 GitHub Pages 時依網址找出 repo（改名也不用改程式），其他主機用預設 repo
+function dataBranch(name) {
   const m = /^([\w-]+)\.github\.io$/i.exec(location.hostname), repo = location.pathname.split('/')[1];
-  return m && repo ? `https://raw.githubusercontent.com/${m[1]}/${repo}/tdx-data/` : 'https://raw.githubusercontent.com/kevincheng840505/waiting-room/tdx-data/';
+  return `https://raw.githubusercontent.com/${m && repo ? m[1] + '/' + repo : 'kevincheng840505/waiting-room'}/${name}/`;
 }
 const tdxFile = path => TDX_DATA + path.replace(/\//g, '_') + '.json';
 const TDX_CRED = { proxy: true };
+/* 台鐵誤點資料幾分鐘沒更新了；45 分鐘內（或夜間沒有列車、剛開始跑的 1:00～5:30）算正常，回傳 0。
+   看的是誤點那個檔案的時間，不是 meta.updated：其他資料抓成功時 updated 也會前進。跟 tools/check_tdx.py 同一套規則 */
+function staleDelayMin(meta, now) {
+  const h = (now / 3600e3 + 8) % 24, at = meta && meta.files && meta.files['v2_Rail_TRA_LiveTrainDelay.json'];
+  if (!at || (h >= 1 && h < 5.5)) return 0;
+  const min = Math.floor((now / 1000 - at) / 60);
+  return min > 45 ? min : 0;
+}
 const TDX = {
   token: null, exp: 0, status: '未連線', ok: false, lastDelay: null,
   async auth(id, secret) {
@@ -751,9 +779,8 @@ const TDX = {
     const map = new Map();
     for (const d of j) map.set(String(d.TrainNo), d.DelayTime);
     for (const t of TRIPS) if (t.sys === 'TRA' && t.live) {
-      t.liveDelay = map.has(t.no) ? map.get(t.no) : 0;
-      t.delay = t.liveDelay;
-      t.end = t.times[t.times.length - 1].arr + t.delay;
+      setLiveDelay(t, map.has(t.no) ? map.get(t.no) : 0);
+      t.end = t.times[t.times.length - 1].arr + t.liveDelay;
     }
     this.lastDelay = Date.now();
     return map.size;

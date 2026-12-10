@@ -442,8 +442,8 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'd' || e.key === 'D') { const night = lookHour() < 5.2 || lookHour() >= 18.7; S.tod = night ? 'day' : 'night'; store.set('tod', S.tod); applyLook(true); hudRKey = ''; }
 });
 
-/* ---------- 迴圈：統計每秒一次，跑馬燈與流動線每一格 ---------- */
-let hudLast = 0;
+/* ---------- 由主迴圈（app.js 的 frame）每一格呼叫：統計每秒一次，跑馬燈與流動線每一格 ---------- */
+let hudLast = 0, hudMapDone = false;
 function hudTick() {
   if (!TRIPS.length) return; // 班次還沒載入；載入後即使深夜沒有列車在跑，也照常更新（航班、清空看板）
   scanEvents();
@@ -451,7 +451,7 @@ function hudTick() {
   renderHudL(); renderHudR(); drawTimeline();
 }
 function hudFrame(now) {
-  requestAnimationFrame(hudFrame);
+  if (!hudMapDone && S.mapReady && map.getSource('stations')) { hudMapDone = true; initHudMap(); }
   stepTicker(now);
   stepDash(now);
   pushRoutes();
@@ -460,5 +460,3 @@ function hudFrame(now) {
 renderTabs();
 setHud(HUD.on);
 $('#routebtn').setAttribute('aria-pressed', String(HUD.routes));
-const hudWait = setInterval(() => { if (S.mapReady && map.getSource('stations')) { clearInterval(hudWait); initHudMap(); } }, 200);
-requestAnimationFrame(hudFrame);

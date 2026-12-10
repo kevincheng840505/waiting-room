@@ -1,0 +1,54 @@
+name: TDX 資料監看
+
+# 檢查 tdx-data 分支的資料有沒有照常更新（規則見 tools/check_tdx.py）。
+# 有問題：開一則 issue（repo 擁有者會收到通知），這次執行也會變紅；恢復後自動關掉那則 issue。
+# 觸發：tdx-relay.yml 在「連續失敗 3 輪」「金鑰被拒」和「恢復」時會啟動這個。
+# 另外也排了每 30 分鐘一次，但 GitHub 的 schedule 在這個 repo 常常不觸發，只當作備援（接力整個停掉時才靠它）。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17,47 * * * *"
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: tdx-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: 檢查並更新通知
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: TDX 資料更新失敗
+        run: |
+          set +e
+          echo '{}' > meta.json; echo '{}' > status.json
+          # 讀不到分支可能只是 GitHub 一時的問題：這次變紅就好，不開 issue
+          git fetch -q --depth 1 origin tdx-data || { echo "::error::讀不到 tdx-data 分支"; exit 1; }
+          git show FETCH_HEAD:meta.json > meta.json
+          git show FETCH_HEAD:status.json > status.json 2>/dev/null  # 第一次還沒有這個檔
+          text=$(python3 tools/check_tdx.py meta.json status.json); rc=$?
+          echo "$text（結束碼 $rc）" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$rc" = 2 ] && exit 0
+          set -e
+          issue=$(gh issue list --state open --limit 200 --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ "$rc" = 0 ]; then
+            if [ -n "$issue" ]; then gh issue close "$issue" --comment "已恢復正常更新。"; fi
+            exit 0
+          fi
+          if [ -z "$issue" ]; then
+            gh issue create --title "$TITLE" --body "$text
+
+          執行紀錄：<${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/tdx-relay.yml>
+          恢復後這則 issue 會自動關閉。"
+          fi
+          echo "::error::$text"
+          exit 1

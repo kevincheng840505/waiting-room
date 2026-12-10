@@ -280,12 +280,20 @@ const City = (() => {
 
   /* ---------- OSM 沒畫到的建物 ----------
      鄉鎮的房子 OSM 常常只畫了一兩成；Overture Maps 的開放建物資料（ODbL，含衛星影像辨識的房屋外框）
-     把不是 OSM 來源的那些另外存成 z13 圖磚（tools/buildings.py 產生 bld/13/x/y.bin），跟 OSM 的一起拉成 3D。 */
-  const EX = { idx: null, z: 13, q: 16384, files: new Map() };
+     把不是 OSM 來源的那些另外存成 z13 圖磚（tools/buildings.py 產生 bld/13/x/y.bin），跟 OSM 的一起拉成 3D。
+     圖磚約 18 MB，放在 bld-data 分支，不放 main；讀不到那個分支時改讀網站自己的 bld/（例如本機開發）。
+     網址加 ?blddata=… 可以改讀別的位置（結尾要有 /） */
+  const EX = { idx: null, z: 13, q: 16384, files: new Map(), base: '' };
+  const EX_BASES = [q.get('blddata') || dataBranch('bld-data') + 'bld/', 'bld/'];
+  async function exOpen() {
+    for (const base of EX_BASES) {
+      try { const r = await fetch(base + 'index.json', { cache: 'force-cache' }); if (r.ok) { const j = await r.json(); EX.base = base; return j; } } catch {}
+    }
+    return null;
+  }
   function exIndex() {
     if (EX.idx || EX.loading || q.get('bld') === '0') return;
-    EX.loading = fetch('bld/index.json', { cache: 'force-cache' }).then(r => r.ok ? r.json() : null)
-      .then(j => { EX.idx = new Set(((j && j.tiles) || []).map(([a, b]) => a + ',' + b)); if (j) { EX.z = j.z; EX.q = j.q; } })
+    EX.loading = exOpen().then(j => { EX.idx = new Set(((j && j.tiles) || []).map(([a, b]) => a + ',' + b)); if (j) { EX.z = j.z; EX.q = j.q; } })
       .catch(() => { EX.idx = new Set(); });
   }
   // 圖磚要用的補充資料：null 表示沒有，'wait' 表示還在下載
@@ -298,7 +306,7 @@ const City = (() => {
     let F = EX.files.get(key);
     if (!F) {
       F = { state: 'wait', x: ex, y: ey, z: EX.z, q: EX.q, list: null, used: 0 }; EX.files.set(key, F);
-      fetch(`bld/${EX.z}/${ex}/${ey}.bin`, { cache: 'force-cache' }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
+      fetch(`${EX.base}${EX.z}/${ex}/${ey}.bin`, { cache: 'force-cache' }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
         .then(async buf => {
           let u = new Uint8Array(buf);
           if (u[0] === 0x1f && u[1] === 0x8b) u = new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());

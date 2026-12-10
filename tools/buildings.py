@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """補充建物：從 Overture Maps 下載全台本島「不是 OSM 來源」的建物外框，編成 bld/13/x/y.bin 與 bld/index.json。
-用法：pip install pyarrow shapely；python3 tools/buildings.py（需要能連 S3）。資料授權 ODbL，網站 README 有標示來源。"""
+用法：pip install pyarrow shapely；python3 tools/buildings.py（需要能連 S3）。資料授權 ODbL，網站 README 有標示來源。
+產生的 bld/ 不提交到 main，要推到 bld-data 分支（步驟見 README「補充建物資料」）。"""
 import sys, os
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bld')
 # ---- 1. 下載 ----

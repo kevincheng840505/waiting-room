@@ -68,7 +68,7 @@ const TROPIC_LAT = 23.4365;
 const Extras = {
   spots: store.get('spots', true), alerts: store.get('alerts', true),
   spotSeen: new Map(), prevLat: null, prevTrip: null, spotTimer: 0, spotQueue: [],
-  alertList: [], alertIdx: 0, alertTimer: 0, alertLoad: 0,
+  alertList: [], alertIdx: 0, alertTimer: 0,
 };
 
 const spotEl = document.createElement('div');
@@ -157,8 +157,8 @@ async function loadAlerts() {
   if (!Extras.alerts || Extras.demo) return;
   const cred = TDX_CRED;
   if (Extras.alertBusy) return; Extras.alertBusy = true; // 開頁和按下連線都會觸發，不要重複排
-  Extras.alertLoad = Date.now();
   const res = await Promise.allSettled(ALERT_SOURCES.map(([label, path]) => TDX.get(path, cred, 0).then(j => parseAlerts(label, j)))).finally(() => { Extras.alertBusy = false; });
+  if (res.every(r => r.status === 'rejected')) throw new Error('營運快訊全部讀不到'); // 交給排程拉長間隔重試，畫面保留原本的快訊
   const seen = new Set(), list = [];
   for (const r of res) if (r.status === 'fulfilled') for (const a of r.value) {
     const k = a.label + a.text; if (seen.has(k)) continue; seen.add(k); list.push(a);
@@ -210,10 +210,8 @@ extrasToggle('#alertbtn', 'alerts', on => {
   else { clearTimeout(Extras.alertTimer); noticeEl.classList.remove('on'); noticeEl.hidden = true; Extras.alertList = []; }
 });
 
-setInterval(checkSpots, 1000);
-// 分頁在背景時不讀；回到前景後 30 秒內補讀
-setInterval(() => { if (!document.hidden && Date.now() - Extras.alertLoad > 5 * 60e3) loadAlerts().catch(() => {}); }, 30e3);
-setTimeout(() => loadAlerts().catch(() => {}), 2000);
+Sched.every('spots', 1000, checkSpots);
+Sched.every('alerts', 5 * 60e3, loadAlerts, { first: 2000, retry: 60e3 });
 
 // 網址加上 ?alertdemo 可以預覽跑馬燈的樣子
 if (/[?&]alertdemo\b/.test(location.search)) {

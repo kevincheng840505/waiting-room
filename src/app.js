@@ -516,7 +516,7 @@ function initMap() {
         'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], 16, 6, 20, 90] } }, 'buildings');
     map.on('moveend', () => Facade.soon());
     // 鏡頭不動時，有列車開進附近另一條線也要補畫那條線的高架橋（key 沒變就什麼都不做）
-    setInterval(() => { if (!document.hidden && map.getZoom() >= FACADE_ZOOM) Facade.soon(); }, 4000);
+    Sched.every('facade', 4000, () => { if (map.getZoom() >= FACADE_ZOOM) Facade.soon(); });
     // 手機 GPU 撐不住時瀏覽器會收回 WebGL，畫面就停在最後一格；幾秒內沒恢復就重新載入頁面
     let glLost = null;
     map.on('webglcontextlost', () => { clearTimeout(glLost); glLost = setTimeout(() => location.reload(), 3000); });
@@ -562,6 +562,7 @@ function initMap() {
   map.on('sourcedata', e => { if (e.sourceId === 'sat' && e.tile && e.tile.state === 'loaded') satOk = true; });
   map.on('error', e => {
     if (e && e.sourceId === 'sat' && Basemap.src === 'nlsc' && !satOk && ++satErr >= 4) Basemap.fail();
+    if (e && e.sourceId === 'trains') { const t = map.getSource('trains'); if (t) t.sent = null; } // 差異更新失敗：下次整份重送
     console.warn('地圖資源載入失敗', e && e.error && e.error.message);
   });
 }
@@ -904,88 +905,21 @@ async function updateRealWeather(force) {
 }
 
 /* ---------- 列車位置 ---------- */
-function updatePositions() {
-  const m = curMin();
-  const all = [];
-  for (const trip of TRIPS) { const pos = tripPos(trip, m); if (pos) all.push({ trip, pos }); }
-  S.positions = untangle(all);
-}
-/* 同一股道上不能有兩列車疊在一起：
-   - 同方向、幾乎同一個位置（或兩列都在跑卻不到一個車長）：時刻表裡重複的班次（例如捷運主線與區間車排在同一分鐘、
-     台鐵換車次直通），只留一列（優先留跟拍中的、即時資料的）
-   - 一列停站、另一列同方向開過去（待避、會車）：停著的那列慢慢移到旁邊的待避線上，開過去之後再移回來 */
-const SIDING = 0.0048; // 待避線離本線的距離（公里）
-let untangleAt = 0;
-const NODE_REF = new Map(); // 每個車站第一次看到的列車方向，用來分上下行
-// 離最近的停靠站多遠（公里）：前一個停靠站（剛開出）或下一個停靠站（快進站），超過 r 就回傳 null
-function stopNear(t, pos, r) {
-  if (pos.atStation) return { i: pos.seg, d: 0 };
-  let best = null;
-  for (let j = pos.seg; j >= 0; j--) { if (t.times[j].stop) { const d = pos.km - t.cum[j]; if (d < r) best = { i: j, d }; break; } if (pos.km - t.cum[j] > r) break; }
-  for (let j = pos.seg + 1; j < t.nodes.length; j++) { if (t.times[j].stop) { const d = t.cum[j] - pos.km; if (d < r && (!best || d < best.d)) best = { i: j, d }; break; } if (t.cum[j] - pos.km > r) break; }
-  return best;
-}
-function untangle(list) {
-  const now = performance.now(), dt = Math.min(1, (now - (untangleAt || now)) / 1000); untangleAt = now;
-  const cell = new Map(), C = 0.5;
-  for (const p of list) { const k = Math.floor(p.pos.x / C) + ',' + Math.floor(p.pos.y / C); let a = cell.get(k); if (!a) cell.set(k, a = []); a.push(p); }
-  const around = (p, fn) => {
-    const cx = Math.floor(p.pos.x / C), cy = Math.floor(p.pos.y / C);
-    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const a = cell.get((cx + i) + ',' + (cy + j)); if (a) for (const q of a) if (q !== p) fn(q); }
-  };
-  const sameWay = (p, q) => { let dh = Math.abs(p.pos.heading - q.pos.heading) % (2 * Math.PI); if (dh > Math.PI) dh = 2 * Math.PI - dh; return dh < 1.2; };
-  const dist = (p, q) => Math.hypot(p.pos.x - q.pos.x, p.pos.y - q.pos.y);
-  // 1. 重複的班次：同方向、兩列都在跑卻不到一個車長（或幾乎同一點）→ 只留一列
-  const drop = new Set();
-  const score = t => (t === S.follow ? 4 : 0) + (t.live ? 2 : 0);
-  for (const p of list) {
-    if (drop.has(p)) continue;
-    around(p, q => {
-      if (drop.has(p) || drop.has(q) || q.trip.sys !== p.trip.sys || !sameWay(p, q)) return;
-      const d = dist(p, q), len = Math.max(trainLength(p.trip), trainLength(q.trip)) + 0.03;
-      if ((d < 0.008 && p.pos.atStation === q.pos.atStation) || (!p.pos.atStation && !q.pos.atStation && d < len)) {
-        drop.add(score(q.trip) > score(p.trip) || (score(q.trip) === score(p.trip) && q.trip.idx < p.trip.idx) ? p : q);
-      }
-    });
+/* 一秒重算一次全部班次與股道，中間內插（見 motion.js 的 PosWindow）。force：班次換過，一定要重算 */
+let posWin = null, posKeep = null, posAt0 = 0, posGen = -1;
+function updatePositions(force) {
+  const m = curMin(), now = performance.now();
+  const fresh = !force && posWin && posGen === TRIP_GEN && posWin.covers(m) && now - posAt0 < 1500;
+  // 窗內有列車出現或消失就開新的窗，剛發車的列車才會馬上分到月台股道
+  if (fresh && !posWin.step(m)) {
+    S.positions = posWin.list.filter(e => e.pos && posKeep.has(e));
+    placeOnTracks(S.positions);
+    return;
   }
-  const live = drop.size ? list.filter(p => !drop.has(p)) : list;
-  // 2. 台鐵、高鐵：進站前從本線轉進月台股道，開出後再轉回本線（車站配置見 scene.js 的 stationLayout）。
-  //    同一站、同方向同時有好幾列在站內時各分一條月台股道；已經分到的不換，新進站的拿最小的空股道
-  const APP = 0.6, groups = new Map();
-  for (const p of live) {
-    const t = p.trip; t._stopAt = null;
-    if (t.sys !== 'TRA' && t.sys !== 'THSR') continue;
-    const st = stopNear(t, p.pos, APP); if (!st) continue;
-    const node = t.nodes[st.i], ref = NODE_REF.get(node.id) ?? (NODE_REF.set(node.id, p.pos.heading), p.pos.heading);
-    let dh = Math.abs(p.pos.heading - ref) % (2 * Math.PI); if (dh > Math.PI) dh = 2 * Math.PI - dh;
-    const key = node.id + '|' + t.sys + '|' + (dh < Math.PI / 2 ? 1 : 0);
-    t._stopAt = { node, d: st.d, key, kS: t.cum[st.i] };
-    let g = groups.get(key); if (!g) groups.set(key, g = []); g.push(t);
-  }
-  for (const g of groups.values()) {
-    const n = Math.max(1, stationTracks(g[0]._stopAt.node, g[0])), used = new Set();
-    // 先保留已經分到股道的（車站相同才算），再分給新來的
-    for (const t of g) if (t._slotKey === t._stopAt.key && t._slot && !used.has(t._slot) && t._slot <= n) used.add(t._slot); else t._slotKey = null;
-    for (const t of g) {
-      if (t._slotKey === t._stopAt.key) continue;
-      let sl = 1; while (used.has(sl) && sl < n) sl++;
-      used.add(sl); t._slot = sl; t._slotKey = t._stopAt.key;
-    }
-  }
-  for (const p of live) {
-    const t = p.trip;
-    if (!t._stopAt) { t._sid = 0; t._turn = null; t._slot = 0; t._slotKey = null; continue; }
-    // 跟 scene.js 的 platformTrack 同一條轉轍曲線：月台前後 120 m 從本線轉過去
-    const Lay = stationLayout(t._stopAt.node, t), kS = t._stopAt.kS, len = trainLength(t), km = p.pos.km;
-    const u = Math.min(1, Math.max(0, Math.min((km - (kS - len - 0.136)) / 0.12, (kS + 0.136 - km) / 0.12))), sm = u * u * (3 - 2 * u);
-    const dT = Lay.T[Math.min(t._slot, Lay.n)] - Lay.T[0];
-    t._sid = dT * sm; // 車頭的位置；每節車廂在 sideOffset 依 _turn 各自算
-    t._turn = { k0: kS - len - 0.136, k1: kS + 0.136, r: 0.12, d: dT };
-    if (SLOT_MEM.size > 3000) SLOT_MEM.clear();
-    SLOT_MEM.set(t.idx + '|' + t._stopAt.node.id, Math.min(t._slot, Lay.n));
-  }
-  void dt;
-  return live;
+  posWin = new PosWindow(TRIPS, m, Math.max(1, S.speed) / 60, tripPos, t => DELAY_RAMP.has(t));
+  posAt0 = now; posGen = TRIP_GEN;
+  S.positions = untangle(posWin.list.filter(e => e.pos), S.follow);
+  posKeep = new Set(S.positions);
 }
 let lastCars = 0, lastDots = 0, bgLights = [];
 function pushTrains(force) {
@@ -1005,7 +939,7 @@ function pushTrains(force) {
   for (const { trip, pos } of S.positions) {
     const isSel = trip === sel;
     const ll = unproj(pos.x, pos.y);
-    pts.push({ type: 'Feature', properties: { idx: trip.idx, color: trip.color, sel: isSel, g: sysGroup(trip.sys) }, geometry: { type: 'Point', coordinates: ll } });
+    pts.push({ id: trip.idx, ll, color: trip.color, sel: isSel, g: sysGroup(trip.sys) });
     if (isSel || ll[0] < W || ll[0] > E || ll[1] < Sb || ll[1] > N) continue;
     if (fll && S.nearby.length < 6 && Math.abs(ll[0] - fll[0]) < 0.008 && Math.abs(ll[1] - fll[1]) < 0.007) { S.nearby.push(trip); continue; }
     near.push({ trip, pos, d: (ll[0] - c.lng) ** 2 + (ll[1] - c.lat) ** 2 });
@@ -1027,11 +961,18 @@ function pushTrains(force) {
     TrainGL.bg = bg.map(n => n.trip);
   } else if (z < CAR_ZOOM - 0.3 && lastCars) { TrainGL.set('cars', []); TrainGL.bg = []; lastCars = 0; S.carsKey = ''; }
   // 圓點圖層近看時不顯示，降低更新頻率
-  if (force || z < CAR_ZOOM + 0.6 || performance.now() - lastDots > 1000) { map.getSource('trains').setData({ type: 'FeatureCollection', features: pts }); lastDots = performance.now(); }
+  if (force || z < CAR_ZOOM + 0.6 || performance.now() - lastDots > 1000) { pushDots(pts, z); lastDots = performance.now(); }
   if (!doLights) bgLights = [];
   if (doLights || S.hadLights) pushLights();
   S.hadLights = doLights;
   pushFocusIfChanged(force);
+}
+// 列車圓點：只送有變的（新出現、開走、移動超過四分之一個像素、換選取），都沒變就不送，地圖也不必重畫
+function pushDots(dots, z) {
+  const src = map.getSource('trains');
+  if (!src.sent) { src.sent = new Map(); src.setData({ type: 'FeatureCollection', features: dots.map(dotFeature) }); diffDots(src.sent, dots); return; }
+  const diff = diffDots(src.sent, dots, 360 / (512 * 2 ** z) / 4);
+  if (diff) src.updateData(diff);
 }
 function pushLights() {
   const out = bgLights.slice();
@@ -1688,7 +1629,7 @@ function renderSkyPanel() {
 
 /* ---------- TDX ---------- */
 const tdxStatus = msg => { $('#tdxstatus').innerHTML = msg; };
-let delayTimer = null, tdxGen = 0;
+let tdxGen = 0, tdxFails = 0;
 const twDate = ms => new Date(ms + TW).toISOString().slice(0, 10);
 function afterTripsChanged() {
   // 班次重建後 TRIPS 內的物件已換新，跟車對象要找回同一車次
@@ -1710,11 +1651,11 @@ function afterTripsChanged() {
     }
     if (same) S.follow = same; else unfollow();
   }
-  updatePositions(); pushTrains(); renderClock(); renderCaption(true);
+  updatePositions(true); pushTrains(); renderClock(); renderCaption(true);
 }
 async function connectTDX(cred, quiet) {
   const gen = ++tdxGen, isCurrent = () => gen === tdxGen;
-  clearInterval(delayTimer);
+  Sched.cancel('delays'); Sched.cancel('tdx-retry');
   tdxStatus('連線中…');
   try {
     // 時刻表先排進 TDX 佇列，捷運資料緊接著排（以前要等時刻表、誤點都讀完才開始讀捷運）
@@ -1724,7 +1665,7 @@ async function connectTDX(cred, quiet) {
     const trips = await ttP;
     if (!isCurrent()) return;
     TDX.applyTimetables(trips);
-    TDX.ok = true; TDX.date = twDate(Date.now());
+    TDX.ok = true; TDX.date = twDate(Date.now()); tdxFails = 0;
     perfMark('台鐵高鐵當日時刻表套用');
     afterTripsChanged(); // 官方時刻表一到就換上，不等捷運
     tdxStatus(`已載入 ${trips.length} 班台鐵與高鐵當日時刻，正在讀即時誤點與捷運資料…`);
@@ -1737,33 +1678,25 @@ async function connectTDX(cred, quiet) {
     perfMark('捷運官方資料套用');
     const ml = metro ? metro.covered.size : 0;
     let upd = '';
-    try { const mt = await (await fetch(TDX_DATA + 'meta.json', { cache: 'no-cache' })).json(); if (mt.updated) upd = `（TDX 資料更新於 ${new Date(mt.updated * 1000 + TW).toISOString().slice(11, 16)}，約每 10 分鐘更新）`; } catch {}
+    try { const mt = await (await fetch(TDX_DATA + 'meta.json', { cache: 'no-cache' })).json(); if (mt.updated) upd = `（TDX 資料更新於 ${new Date(mt.updated * 1000 + TW).toISOString().slice(11, 16)}，約每 10 分鐘更新）`; const stale = staleDelayMin(mt, Date.now()); if (stale) upd += `<br>⚠ 台鐵即時誤點已經 ${stale} 分鐘沒有更新，畫面上的誤點可能不準。`; } catch {}
     if (!isCurrent()) return;
     tdxStatus(`已載入 ${trips.length} 班台鐵與高鐵當日時刻，${d} 列台鐵即時誤點` + (ml ? `；${ml} 條捷運／輕軌改用官方行駛時間與班距（${metro.trips.length} 班）。` : metro && metro.trips.length ? `；捷運依官方資料加開 ${metro.trips.length} 班區間車，全線仍用班表推估。` : '；捷運與輕軌沿用班表推估。') + upd);
-    delayTimer = setInterval(() => {
-      if (document.hidden) return; // 分頁在背景時不讀誤點，回到前景立刻補讀（見下方 visibilitychange）
+    // 每分鐘讀一次誤點，跨日就重新載入當日時刻；分頁在背景時暫停、回到前景立刻補讀，讀取失敗逐次拉長間隔（見 sched.js）
+    Sched.every('delays', 60e3, () => {
       const now = Date.now();
       if (twDate(now) !== TDX.date && minOfDay(now) >= 240) { connectTDX(cred, true); return; }
-      delayAt = now; TDX.loadDelays(cred, isCurrent).catch(() => {});
-    }, 60000);
+      return TDX.loadDelays(cred, isCurrent);
+    }, { retry: 60e3, maxRetry: 10 * 60e3 });
     afterTripsChanged();
   } catch (err) {
     if (!isCurrent()) return;
     TDX.ok = false;
     tdxStatus(err instanceof TypeError ? '讀不到 TDX 資料，請確認網路連線。目前繼續使用班表推估。' : esc(err.message) + '。目前改用班表推估，稍後會自動重試。');
     if (!quiet) console.warn(err);
-    setTimeout(() => { if (isCurrent() && !TDX.ok) connectTDX(cred, true); }, 3 * 60e3); // 資料暫時讀不到：三分鐘後再試
+    // 資料暫時讀不到：3 分鐘後再試，還是不行就 6、12、24 分鐘，最長 30 分鐘
+    Sched.after('tdx-retry', backoff(++tdxFails, 3 * 60e3, 30 * 60e3), () => { if (isCurrent() && !TDX.ok) connectTDX(cred, true); });
   }
 }
-// 回到前景：誤點超過一分鐘沒更新就馬上讀，跨日就重新載入當日時刻
-let delayAt = 0;
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden || !TDX.ok) return;
-  const cred = TDX_CRED;
-  const now = Date.now();
-  if (twDate(now) !== TDX.date && minOfDay(now) >= 240) connectTDX(cred, true);
-  else if (now - delayAt > 60e3) { delayAt = now; const g = tdxGen; TDX.loadDelays(cred, () => g === tdxGen).catch(() => {}); }
-});
 
 /* ---------- 開場 ---------- */
 function closeIntro(then) {
@@ -1871,10 +1804,21 @@ document.addEventListener('keydown', e => {
 
 /* ---------- 主迴圈 ---------- */
 let last = performance.now(), lastPush = 0, lastUi = 0;
+// 整個網站只有這一個 requestAnimationFrame 迴圈；順序固定：飛機 → 指揮台 → 列車與鏡頭
 function frame(now) {
   // 先排下一格：要排在地圖自己的重繪之前，下一格才會先輪到這裡
   requestAnimationFrame(frame);
-  if (!paceOk(now)) return; // 畫質限幀：這一格跳過
+  const ok = paceOk(now); // 畫質限幀：false 表示這一格跳過
+  if (ok) runStep(stepPlanes, now);
+  runStep(hudFrame, now); // 跑馬燈要每一格捲，不受限幀影響；裡面各項有自己的更新間隔
+  if (ok) runStep(stepTrains, now);
+}
+// 其中一步出錯不能讓其他步驟跟著停；同一個錯誤只印一次，不會每秒洗 60 行
+const stepErrs = new Set();
+function runStep(fn, now) {
+  try { fn(now); } catch (e) { const k = fn.name + e; if (!stepErrs.has(k)) { stepErrs.add(k); console.error(e); } }
+}
+function stepTrains(now) {
   const dt = Math.min(1000, now - last); last = now;
   if (S.playing) { if (S.live && S.speed === 1) S.simMs = Date.now(); else S.simMs += dt * S.speed; }
   // 拉遠時列車一秒只移動不到一個像素：每 0.1 秒重送一次列車資料，整張地圖就得一直重畫，手機很吃力。
@@ -1882,6 +1826,7 @@ function frame(now) {
   const zNow = S.mapReady ? map.getZoom() : 0;
   const pushGap = S.follow ? 100 : zNow < 9 ? 1000 : zNow < 12 ? 500 : zNow < 13.5 ? 200 : 100;
   S.camMoved = false; S.focusMoved = false;
+  stepDelays(now); // 先推進誤點的漸變，這一格後面算的位置才會一致
   if (now - lastPush > pushGap) {
     updatePositions(); pushTrains(); lastPush = now;
     // 列車抵達終點：漫遊時換下一列
@@ -1938,7 +1883,7 @@ if (PERF) {
     }
   });
   const draw = () => { if (!fold) el.textContent = text(false); };
-  setInterval(draw, 1000); draw();
+  Sched.every('perf', 1000, draw); draw();
 }
 
 /* ---------- 啟動 ---------- */
@@ -1962,4 +1907,5 @@ async function boot() {
   store.set('tdx', {}); // 以前存在瀏覽器裡的個人金鑰不再使用，清掉
   connectTDX(TDX_CRED, true);
 }
-boot();
+// 等後面的程式（城市、飛機、指揮台）都執行過再開始：軌道資料如果先到，地圖就緒時 City 可能還不存在，建築會整個不畫
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

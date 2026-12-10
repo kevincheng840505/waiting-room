@@ -15,8 +15,10 @@
 <link rel="preload" href="data/rail.json" as="fetch" crossorigin>
 <!-- 字型只載入用到的粗細（黑體 400／700、宋體 900），而且不擋住畫面：先用系統字型顯示，字型到了再換上 -->
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&family=Noto+Serif+TC:wght@900&family=JetBrains+Mono:wght@500;700&display=swap" media="print" onload="this.media='all'">
-<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
-<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<!-- 地圖元件：CDN 讀不到、或內容跟 integrity 對不上時，改用網站自己的一份（vendor/） -->
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" integrity="sha384-MinO0mNliZ3vwppuPOUnGa+iq619pfMhLVUXfC4LHwSCvF9H+6P/KO4Q7qBOYV5V" crossorigin="anonymous" onerror="this.onerror=null;this.removeAttribute('integrity');this.href='vendor/maplibre-gl-4.7.1/maplibre-gl.css'">
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous"></script>
+<script>window.maplibregl || document.write('<script src="vendor/maplibre-gl-4.7.1/maplibre-gl.js"><\/script>')</script>
 <style>
 /* 沉浸式：全幅 3D 地圖，介面只留角落的小元件，選一列車後鏡頭跟著它 */
 :root {
@@ -500,6 +502,7 @@ body.hud #nextdep { display:flex; }
 </div>
 
 <script>/*GEO*/</script>
+<script>/*SCHED*/</script>
 <script>/*DATA*/</script>
 <script>/*ENGINE*/</script>
 <script>/*SOUND*/</script>
@@ -507,6 +510,7 @@ body.hud #nextdep { display:flex; }
 <script>/*MODELS*/</script>
 <script>/*BLEND*/</script>
 <script>/*SCENE*/</script>
+<script>/*MOTION*/</script>
 <script>/*APP*/</script>
 <script>/*CITY*/</script>
 <script>/*EXTRAS*/</script>
