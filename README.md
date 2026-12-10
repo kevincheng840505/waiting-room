@@ -32,7 +32,7 @@
 ## 資料
 
 - **TDX 即時（內建）**：訪客不用自己的金鑰。網站讀 GitHub Actions 定時從 [TDX](https://tdx.transportdata.tw/) 抓下來的資料（見下方），台鐵與高鐵改用當日官方時刻表（`v3/Rail/TRA/DailyTrainTimetable/Today`、`v2/Rail/THSR/DailyTimetable/Today`），台鐵套用即時誤點（約每 10 分鐘更新，`v2/Rail/TRA/LiveTrainDelay`），捷運與輕軌改用官方站間行駛時間、班距與首末班車（`v2/Rail/Metro/{S2STravelTime,Frequency,FirstLastTimetable}/{TRTC,TYMC,TMRT,KRTC,KLRT}`，含北捷的區間車路線），並每 5 分鐘讀取營運通阻（`v3/Rail/TRA/Alert`、`v2/Rail/THSR/AlertInfo`、`v2/Rail/Metro/Alert/{TRTC,TYMC,TMRT,KRTC,KLRT}`）。
-- **讀不到 TDX 時**：依各營運單位班型推估時刻（班表推估），台鐵誤點為模擬值，三分鐘後自動重試。
+- **讀不到 TDX 時**：依各營運單位班型推估時刻（班表推估），台鐵誤點為模擬值，3 分鐘後自動重試，連續失敗就拉長到 6、12、24、30 分鐘。
 - 縣市底圖來自 [taiwan-atlas](https://www.npmjs.com/package/taiwan-atlas)（內政部資料）。
 - 軌道線形與車站位置來自 [OpenStreetMap](https://www.openstreetmap.org/copyright)（ODbL），由 GitHub Actions（`.github/workflows/rail-data.yml`）每月執行 `tools/fetch_rail.py` 下載並轉成 `data/rail.json`。找不到合理軌道的區間會改畫站間直線。
 - 建物外框與高度來自 OpenStreetMap（經 OpenFreeMap 向量圖磚，ODbL）；OSM 還沒畫到的房子用 [Overture Maps](https://overturemaps.org/) 2026-11-18 版的開放建物資料補上（非 OSM 來源，含 Google／Microsoft 衛星影像辨識外框，ODbL，`tools/buildings.py` 產生，放在 `bld-data` 分支，網址加 `?bld=0` 可關掉）；地標的位置、高度與外框取自 OpenStreetMap（經 [Overture Maps](https://overturemaps.org/) 2026-11-18 版，ODbL），造型依公開照片簡化自製。
@@ -48,12 +48,20 @@ GitHub Pages 是公開的靜態網站，放在前端的金鑰任何人都看得�
 
 代價是即時誤點約 10～15 分鐘更新一次（GitHub 排程常會晚幾分鐘），而不是每分鐘。
 
+抓資料失敗時：
+
+- 每一輪（`tools/tdx_round.sh`）失敗會在執行紀錄印警告，並把原因寫進 `tdx-data` 分支的 `status.json`；那次接力結束時還沒恢復，工作會變紅。
+- 連續失敗 3 輪或金鑰被拒時啟動 `.github/workflows/tdx-watch.yml`，開一則標題為「TDX 資料更新失敗」的 issue，恢復後自動關閉。
+- 判斷標準是台鐵誤點檔案（`meta.json` 的 `files`）超過 45 分鐘沒更新，1:00～5:30 不判斷（`tools/check_tdx.py`）。網站的設定面板也會顯示警告。
+- 拿不到 `tdx-data` 上的舊資料時那一輪不抓也不推，不會用不完整的資料蓋掉舊的。
+
 ## 開發
 
 整個網站是單一靜態檔 `index.html`，由 `src/` 組成：
 
 | 檔案 | 內容 |
 | --- | --- |
+| `src/sched.js` | 全站定時工作的排程（背景暫停、失敗退避） |
 | `src/data.js` | 車站座標、路線、車種與停靠規則 |
 | `src/engine.js` | 路網圖、班表推估、列車位置計算、TDX 介接 |
 | `src/motion.js` | 列車動態的純計算（可在 Node 測試） |

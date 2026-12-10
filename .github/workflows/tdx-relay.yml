@@ -32,36 +32,43 @@ jobs:
           TDX_CLIENT_SECRET: ${{ secrets.TDX_CLIENT_SECRET }}
           TDX_TOKEN_CACHE: ${{ runner.temp }}/tdx-token.json
           REPO_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+          TDX_FAILS_FILE: ${{ runner.temp }}/tdx-fails
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # 抓一輪的細節、失敗時怎麼處理都在 tools/tdx_round.sh
+          watch() { gh workflow run tdx-watch.yml --repo "$GITHUB_REPOSITORY" --ref main || echo "::warning::啟動 tdx-watch.yml 失敗"; }
+          fails() { cat "$TDX_FAILS_FILE" 2>/dev/null || echo 0; }
           end=$(( $(date +%s) + 330 * 60 ))
+          ok=1
           while [ "$(date +%s)" -lt "$end" ]; do
             start=$(date +%s)
-            rm -rf out
-            git clone -q --depth 1 --branch tdx-data "$REPO_URL" out || mkdir -p out
-            rm -rf out/.git
             pause=600
-            python3 tools/fetch_tdx.py out && rc=0 || rc=$?
+            before=$(fails)
+            bash tools/tdx_round.sh && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
-              ( cd out
-                git init -q -b tdx-data
-                git config user.name "github-actions[bot]"
-                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                git add -A
-                git commit -qm "TDX 資料 $(date -u +%Y-%m-%dT%H:%MZ)"
-                git push -qf "$REPO_URL" tdx-data ) || echo "推送失敗，下一輪再試"
+              ok=1
+              # 這次執行的第一輪不知道之前失敗過幾輪（before 是 0），多檢查一次沒關係
+              if [ "$before" -ge 3 ] || [ ! -e "$RUNNER_TEMP/tdx-first" ]; then watch; fi
             elif [ "$rc" = 2 ]; then
               :  # 夜間不抓
-            elif [ "$rc" = 3 ]; then
-              echo "TDX 拒絕金鑰（多半是額度用完被停用），暫停 3 小時再試，不要一直重試"
-              pause=10800
             else
-              echo "這次抓取失敗，下一輪再試"
+              ok=0
+              if [ "$rc" = 3 ]; then
+                echo "暫停 3 小時再試，不要一直重試"
+                pause=10800
+                watch
+              elif [ "$(fails)" = 3 ]; then
+                watch
+              fi
             fi
+            touch "$RUNNER_TEMP/tdx-first"
             left=$(( pause - ($(date +%s) - start) ))
             rest=$(( end - $(date +%s) ))
             [ "$left" -gt "$rest" ] && left=$rest  # 不要睡超過這一輪的時限，否則接力會斷
             [ "$left" -gt 0 ] && sleep "$left"
           done
+          # 結束時還在失敗：這一輪標成紅色（下面的接力是 always()，照樣會啟動下一輪）
+          if [ "$ok" = 0 ]; then echo "::error::TDX 資料更新失敗，這一輪結束時還沒恢復"; exit 1; fi
       - name: 啟動下一輪
         if: always() && !cancelled()
         env:
