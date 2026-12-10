@@ -78,6 +78,14 @@ npm ci               # 第一次：安裝 esbuild
 python3 build.py
 ```
 
+### 測試
+
+```sh
+npm test             # 單元測試與 index.html 檢查（Node 內建的測試工具，不用另外安裝）
+```
+
+`tests/helper.js` 把 `src/engine.js`、`src/motion.js` 放進 Node 執行，配一個五站的小路網。開 PR 時 GitHub Actions（`.github/workflows/test.yml`）會重新組一次 `index.html`、跑測試，並檢查提交的 `index.html` 和 `src/` 一致（改了 `src/` 忘了執行 `build.py` 會失敗）。
+
 ### 3D 模型（Blender）
 
 列車、飛機、旅客、樹、路燈、電車線桿、高架橋墩、空橋、塔台與地標建築（`tools/blender/landmarks.py`）等物件都是用 Blender 的 Python（bpy）腳本產生，放在 `tools/blender/`。

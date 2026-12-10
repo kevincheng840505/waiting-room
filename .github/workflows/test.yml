@@ -1,0 +1,35 @@
+name: 測試
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - name: 組成 index.html
+        run: python3 build.py
+      - name: 單元測試與 index.html 檢查
+        run: npm test
+      - name: 提交的 index.html 要和 src/ 一致
+        run: git diff --exit-code --stat -- index.html || { echo "::error::src/ 改了但 index.html 沒有重新產生，請執行 python3 build.py 後一起提交"; exit 1; }
