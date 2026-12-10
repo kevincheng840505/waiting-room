@@ -1,4 +1,6 @@
 __pycache__/
 node_modules/
+# 補充建物圖磚：放在 bld-data 分支（README「補充建物資料」）
+/bld/
 models/glb/
 tools/blender/specs.json
