@@ -286,8 +286,15 @@ Sched.every('ride-view', 5000, () => {
 const Journal = { data: store.get('journal', null) || { km: 0, min: 0, trips: [], st: {} }, cur: null, last: 0, dirty: false };
 function journalCommit() {
   const c = Journal.cur; Journal.cur = null;
-  if (!c || c.min < 1) return;
+  if (!c) return;
   const D = Journal.data;
+  // 列車剛到終點（tripPos 之後就是 null，取樣幾乎碰不到到站那一刻）：補記終點站
+  const n = c.trip.times.length - 1; let ago = curMin() - effTime(c.trip, n, 'arr'); if (ago < -720) ago += 1440;
+  if (ago >= 0 && ago < 3 && !tripPos(c.trip, curMin())) {
+    const name = c.trip.nodes[n].name;
+    if (c.to !== name) { c.to = name; D.st[name] = (D.st[name] || 0) + 1; Journal.dirty = true; }
+  }
+  if (c.min < 1) { if (Journal.dirty) journalSave(); return; }
   D.trips.unshift({ t: c.t0, n: c.title, a: c.from, b: c.to, min: Math.round(c.min), km: Math.round(c.km * 10) / 10 });
   D.trips.length = Math.min(D.trips.length, 30);
   journalSave();
