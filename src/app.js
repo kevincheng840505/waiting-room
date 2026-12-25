@@ -552,9 +552,19 @@ function initMap() {
   map.on('pitchend', () => syncTerrain());
   // 手指一碰地圖就切到自由視角：跟拍時每一格的 jumpTo 會中斷 MapLibre 的手勢，必須在手勢開始前就停下鏡頭
   const box = map.getCanvasContainer();
-  const down = e => { if (e.type === 'pointerdown' && e.button > 0 && e.pointerType === 'mouse') return; S.touching = true; if (S.follow && !S.followPaused) unlockView(); };
-  const up = () => { S.touching = false; };
+  // 只是點一下（沒有拖）不算：鏡頭先停住等這一下結束，拖超過 8 像素或第二根手指放上來才切到自由視角。
+  // 以前一碰就離開跟拍，手機上想叫出按鈕或不小心碰到畫面，鏡頭就停在原地、列車開走了
+  const down = e => {
+    if (e.type === 'pointerdown' && e.button > 0 && e.pointerType === 'mouse') return;
+    S.touching = true;
+    if (!S.follow || S.followPaused) return;
+    if (S.hold) { S.hold = null; unlockView(); return; }
+    S.hold = { x: e.clientX, y: e.clientY, id: e.pointerId };
+  };
+  const moved = e => { const h = S.hold; if (h && Math.hypot(e.clientX - h.x, e.clientY - h.y) > 8) { S.hold = null; if (S.follow && !S.followPaused) unlockView(); } };
+  const up = () => { S.touching = false; S.hold = null; };
   box.addEventListener('pointerdown', down, true);
+  box.addEventListener('pointermove', moved, true);
   box.addEventListener('wheel', e => { if (S.follow && !S.followPaused) unlockView(); }, { capture: true, passive: true });
   addEventListener('pointerup', up); addEventListener('pointercancel', up);
   // 國土測繪中心影像：一張都還沒成功就連續失敗（多半是跨網域被擋）才改用 Esri；外海沒有影像的圖磚失敗不算
@@ -1043,6 +1053,7 @@ function viewCamera(trip, pos, now, dt) {
   const L = liveryOf(trip), H = L.h * EX, len = trainLength(trip);
   const near = Math.min(len, 0.12);
   if (S.view === 'window') return windowCamera(trip, pos, L, H, len, dt);
+  if (S.view === 'cab') return cabCamera(trip, pos, H, dt);
   let from, to, fa, ta, anchor = 'to';
   switch (S.view) {
     case 'persp': {
@@ -1098,6 +1109,25 @@ function viewCamera(trip, pos, now, dt) {
     return camFromTo(fl, drop + el + S.gnd.f, tl2, S.gnd.t);
   }
   return camFromTo(fl, fa + S.gnd.f, tl, ta + S.gnd.t);
+}
+/* 車頭：司機的眼睛。鏡頭在車頭前緣、駕駛座的高度，沿著軌道往前看（慢電視的火車前方展望就是這個角度）。
+   和車窗一樣把注視點放在遠處的地面上，俯仰角被限制後視線微微往下，看得到眼前的軌道一路延伸到遠方 */
+function cabCamera(trip, pos, H, dt) {
+  const from = trackPoint(trip, pos.km + 1.2 * M), to = trackPoint(trip, pos.km + 0.16);
+  const fl = unproj(from.x, from.y), tl = unproj(to.x, to.y);
+  const gf = ground(fl), gt = ground(tl);
+  if (!S.gnd || dt > 900) S.gnd = { f: gf, t: gt };
+  else { const k = 1 - Math.exp(-dt / 350); S.gnd.f += (gf - S.gnd.f) * k; S.gnd.t += (gt - S.gnd.t) * k; }
+  // 方向用平滑過的值：彎道上 160 公尺外的點左右擺動，直接拿來當注視點鏡頭會抖
+  const cam = camFromTo(fl, elevAt(trip, pos.km) + H * 0.66 + S.gnd.f, tl, S.gnd.t);
+  if (S.cabB == null || dt > 900) S.cabB = cam.bearing; else S.cabB += angDiff(S.cabB, cam.bearing) * (1 - Math.exp(-dt / 500));
+  if (Math.abs(angDiff(S.cabB, cam.bearing)) > 0.01) {
+    const r = (cam.bearing - S.cabB) / DEG, c = Math.cos(r), sn = Math.sin(r), lat = fl[1] / DEG, mx = 111320 * Math.cos(lat), my = 110570;
+    const dx = (cam.center.lng - fl[0]) * mx, dy = (cam.center.lat - fl[1]) * my;
+    cam.center = { lng: fl[0] + (dx * c - dy * sn) / mx, lat: fl[1] + (dx * sn + dy * c) / my };
+    cam.bearing = S.cabB;
+  }
+  return cam;
 }
 /* 車窗：鏡頭在中間那節車廂外側、窗戶的高度，朝車外、稍微往前看。
    MapLibre 的俯仰角有上限（約 76～80 度），所以視線會微微往下，看得到近處的地面與遠方的天際線 */
@@ -1170,7 +1200,7 @@ function camFromTo(fl, fa, tl, ta, maxPitch) {
 function follow(trip, { fly = true, cut = false } = {}) {
   const changed = trip !== S.follow;
   S.cut = cut;
-  S.follow = trip; S.followPaused = false; S.rel = null; S.ts = null; S.gnd = null;
+  S.follow = trip; S.followPaused = false; S.rel = null; S.ts = null; S.gnd = null; S.cabB = null;
   closePicker();
   if (changed && S.wx === 'auto') S.realWxAt = 0;
   startCamera(fly);
@@ -1207,6 +1237,7 @@ const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 function unfollow() { S.follow = null; S.followPaused = false; S.flying = false; S.trans = null; pushTrains(true); renderCaption(); renderViewBtn(); }
 function stepCamera(now, dt) {
   if (!S.follow || S.flying || !map || !S.mapReady) return;
+  if (S.hold && !S.followPaused) return; // 手指按著還沒決定是點還是拖：鏡頭先不動，不然會打斷地圖的手勢
   S.camT = curMin();
   const pos = tripPos(S.follow, S.camT);
   if (!pos) return;
@@ -1244,7 +1275,7 @@ function unlockView() {
   renderCaption(true); renderViewBtn();
 }
 function setView(id) {
-  S.view = id; store.set('view2', id); S.rel = null; S.ts = null;
+  S.view = id; store.set('view2', id); S.rel = null; S.ts = null; S.cabB = null;
   if (S.follow) { S.followPaused = false; startCamera(false); }
   renderViewBtn(); renderCaption(true);
 }
@@ -1260,8 +1291,8 @@ function renderViewBtn() {
 }
 
 /* 漫遊：每隔一段時間換一列車（偶爾換成機場起降的飛機），偏好行駛中、不同系統的列車，並換個視角 */
-// 漫遊節奏（⚙ 看車節奏）：慢 5 分鐘、中 3 分鐘、快 1 分鐘換一列車
-const ROAM_PACE = { slow: 300, mid: 180, fast: 60 };
+// 漫遊節奏（⚙ 看車節奏）：坐到終點、慢 5 分鐘、中 3 分鐘、快 1 分鐘換一列車
+const ROAM_PACE = { ride: Infinity, slow: 300, mid: 180, fast: 60 }; // ride：整趟坐到終點才換車
 S.pace = ROAM_PACE[store.get('pace', 'slow')] ? store.get('pace', 'slow') : 'slow';
 const roamSec = () => ROAM_PACE[S.pace];
 function pickRoamTrip() {
@@ -1270,7 +1301,10 @@ function pickRoamTrip() {
   const lastG = S.follow ? sysGroup(S.follow.sys) : null;
   // 風景好的路段（海線、南迴、花東⋯）與這個時間適合看的地方（黃昏西海岸、清晨東海岸、夜裡的城市）加重，見 relax.js 的 scenicOf
   const scen = p => typeof scenicOf === 'function' ? scenicOf(p.trip, p.pos).w : 1;
-  const weight = p => (p.trip.sys === 'TRA' ? (p.trip.type === '區間' ? 2 : 5) : p.trip.sys === 'THSR' ? 4 : 2) * (sysGroup(p.trip.sys) === lastG ? 0.4 : 1) * scen(p);
+  // 坐到終點：挑還有一大段路要走的車（剩不到 10 分鐘的幾乎不挑）
+  const m = curMin(), left = p => { const n = p.trip.times.length - 1; let e = effTime(p.trip, n, 'arr') - m; if (e < -720) e += 1440; return Math.max(0, e); };
+  const far = p => S.pace === 'ride' ? Math.min(3, Math.max(0.02, (left(p) - 8) / 30)) : 1;
+  const weight = p => (p.trip.sys === 'TRA' ? (p.trip.type === '區間' ? 2 : 5) : p.trip.sys === 'THSR' ? 4 : 2) * (sysGroup(p.trip.sys) === lastG ? 0.4 : 1) * scen(p) * far(p);
   const total = pool.reduce((a, p) => a + weight(p), 0);
   let r = Math.random() * total;
   for (const p of pool) { r -= weight(p); if (r <= 0) return p.trip; }
@@ -1298,7 +1332,7 @@ function roamFlightDone() {
 }
 function roamNext() {
   S.roamFlight = null;
-  const F = pickRoamFlight();
+  const F = S.pace === 'ride' ? null : pickRoamFlight(); // 坐到終點的節奏不插播飛機
   // 看飛機會先關掉漫遊，這裡要讓漫遊繼續計時
   if (F) { AIR.view = 'auto'; S.roamKeep = true; try { watchFlight(F.f); } finally { S.roamKeep = false; }
     // 等起飛或落地之後再換（roamFlightDone），一般計時只當保險
@@ -1529,10 +1563,24 @@ function showStation(n) {
 }
 
 /* ---------- 時間 ---------- */
-// 只顯示現在的時間：不提供倒轉或加速
+// 平常是現在的時間。深夜沒有車的時候可以「重播」今天稍早的時段（S.shift：畫面時間比現在早多少毫秒），
+// 列車、光線、航班都照那個時間走，時鐘旁邊標「重播」
 function renderClock() {
   const d = new Date(S.simMs + TW);
   $('#clock').textContent = [d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()].map(x => String(x).padStart(2, '0')).join(':');
+  const tag = $('#replaytag'); if (tag) tag.hidden = !S.shift;
+}
+// 把畫面時間設成今天（還沒到就用昨天）的 hour 點；hour 為 null 回到現在
+function setReplay(hour) {
+  if (hour == null) S.shift = 0;
+  else { const now = Date.now(); let t = dayStart(now) + hour * 3600e3; if (t > now - 60e3) t -= 864e5; S.shift = now - t; }
+  S.replayHour = hour == null ? null : hour;
+  S.simMs = Date.now() - S.shift;
+  // 換了時間：原本跟拍的車多半不在路上了，重新算位置；漫遊中就換一列
+  updatePositions(true); pushTrains(true); renderClock(); applyLook(true);
+  if (S.follow && !tripPos(S.follow, curMin())) { if (S.roam) roamNext(); else unfollow(); }
+  renderCaption(true);
+  if (typeof renderReplayBtns === 'function') renderReplayBtns();
 }
 
 /* ---------- 工具列 ---------- */
@@ -1862,7 +1910,7 @@ function runStep(fn, now) {
 }
 function stepTrains(now) {
   const dt = Math.min(1000, now - last); last = now;
-  if (S.playing) { if (S.live && S.speed === 1) S.simMs = Date.now(); else S.simMs += dt * S.speed; }
+  if (S.playing) { if (S.live && S.speed === 1) S.simMs = Date.now() - (S.shift || 0); else S.simMs += dt * S.speed; }
   // 拉遠時列車一秒只移動不到一個像素：每 0.1 秒重送一次列車資料，整張地圖就得一直重畫，手機很吃力。
   // 依縮放放慢更新頻率；跟車時維持每 0.1 秒
   const zNow = S.mapReady ? map.getZoom() : 0;

@@ -170,7 +170,7 @@ body.clean #aircap { display:none !important; }
 #plist .empty { color:var(--muted); padding:20px 8px; font-size:14px; }
 
 /* 設定 */
-#settings, #sky, #music { position:fixed; top:calc(env(safe-area-inset-top,0px) + 64px); right:max(14px, env(safe-area-inset-right,0px)); z-index:21; width:min(340px, calc(100% - 28px)); box-sizing:border-box; border-radius:18px; padding:16px; background:var(--glass-strong); backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px); border:1px solid var(--line); max-height:calc(100% - 100px); overflow:auto; }
+#settings, #sky, #music, #journal { position:fixed; top:calc(env(safe-area-inset-top,0px) + 64px); right:max(14px, env(safe-area-inset-right,0px)); z-index:21; width:min(340px, calc(100% - 28px)); box-sizing:border-box; border-radius:18px; padding:16px; background:var(--glass-strong); backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px); border:1px solid var(--line); max-height:calc(100% - 100px); overflow:auto; }
 .panel h4 { margin:0 0 8px; font-size:12px; letter-spacing:.12em; color:var(--muted); font-weight:700; }
 .panel section + section { margin-top:16px; padding-top:14px; border-top:1px solid var(--line); }
 #settings label { display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }
@@ -374,6 +374,16 @@ body.idle .hud { opacity:0 !important; pointer-events:none !important; }
 body.v-window #hudL, body.v-window #hudR { display:none !important; }
 /* 「下一站」字卡出現時，沿線景點字幕先讓位（兩個在同一個位置） */
 body:has(#arrive.on) #spotcap { opacity:0 !important; }
+#replaytag { margin-left:8px; font:700 11px var(--font-body); letter-spacing:.14em; color:#1B1408; background:var(--accent); border-radius:999px; padding:2px 8px; vertical-align:3px; }
+/* 旅程手帳 */
+#jstats { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
+#jstats div { border:1px solid var(--line); border-radius:12px; padding:10px 8px; text-align:center; }
+#jstats b { display:block; font:700 20px var(--font-mono); color:var(--ink); }
+#jstats span { font-size:11.5px; color:var(--muted); }
+#jlist .j { display:flex; gap:10px; align-items:baseline; padding:8px 2px; border-bottom:1px solid var(--line); font-size:13.5px; }
+#jlist .j b { white-space:nowrap; } #jlist .j span { color:var(--muted); flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } #jlist .j i { font:normal 11.5px var(--font-mono); color:var(--faint); white-space:nowrap; }
+#jlist .empty { color:var(--muted); font-size:13px; padding:6px 0; }
+.linkbtn { border:0 !important; background:none !important; color:var(--accent) !important; padding:0 !important; margin-left:6px; text-decoration:underline; font-size:inherit; height:auto !important; }
 /* 開場畫面後面不露出按鈕 */
 body:not(.started) #brand, body:not(.started) #tools, body:not(.started) #dock, body:not(.started) #notice, body:not(.started) .maplibregl-ctrl-attrib { opacity:0 !important; pointer-events:none !important; }
 /* 漫遊換車：畫面淡出、換到下一列車再淡入 */
@@ -409,7 +419,7 @@ body.v-window.night-in #winview .glass2 { box-shadow:0 0 0 100vmax #12161B, inse
 <div id="dim" aria-hidden="true"></div>
 <div id="sleepchip" hidden></div>
 
-<div id="brand"><div class="clock"><b id="clock">--:--</b></div></div>
+<div id="brand"><div class="clock"><b id="clock">--:--</b><span id="replaytag" hidden>重播</span></div></div>
 
 
 <div id="tools">
@@ -420,6 +430,7 @@ body.v-window.night-in #winview .glass2 { box-shadow:0 0 0 100vmax #12161B, inse
     <button class="mi" id="overview" title="回到全台" aria-label="回到全台"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>回到全台</span></button>
     <button class="mi" id="sharebtn" title="分享連結：直接開到這班車或這個畫面" aria-label="分享連結"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M6 12v6.5A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5V12"/></svg><span>分享連結</span></button>
     <button class="mi" id="hudbtn" aria-pressed="false" title="指揮台（H）：發車看板、營運狀態、時間軸與事件" aria-label="指揮台"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1"/><rect x="14" y="4" width="7" height="9" rx="1"/><path d="M14 17h7M14 20h4"/></svg><span>指揮台</span></button>
+    <button class="mi" id="journalbtn" title="旅程手帳：陪過哪些車、到過哪些站" aria-label="旅程手帳"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h11a1 1 0 0 1 1 1v15H7a2 2 0 0 1-2-2V5a1 1 0 0 1 1-1z"/><path d="M9 9h6M9 13h4"/></svg><span>旅程手帳</span></button>
     <button class="mi" id="cleanbtn" title="隱藏介面（F）" aria-label="隱藏介面" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>隱藏介面</span></button>
     <button class="mi" id="setbtn" title="設定" aria-label="設定"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>設定</span></button>
   </div>
@@ -494,7 +505,26 @@ body.v-window.night-in #winview .glass2 { box-shadow:0 0 0 100vmax #12161B, inse
   </section>
 </section>
 
+<section id="journal" class="panel" hidden aria-label="旅程手帳">
+  <section>
+    <h4>旅程手帳</h4>
+    <div id="jstats"></div>
+  </section>
+  <section>
+    <h4>最近陪過的車</h4>
+    <div id="jlist"></div>
+    <div class="note">只記在這台裝置的瀏覽器裡，不會上傳。<button id="jclear" class="linkbtn">清除紀錄</button></div>
+  </section>
+</section>
+
 <section id="sky" class="panel" hidden aria-label="光線與天氣">
+  <section>
+    <h4>時間</h4>
+    <div class="row" id="replayrow">
+      <button data-v="now">現在</button><button data-v="6">清晨 6 點</button><button data-v="10">上午 10 點</button><button data-v="17">黃昏 5 點</button><button data-v="20">晚上 8 點</button>
+    </div>
+    <div class="note">深夜列車都休息了，可以重播今天稍早的時段：列車、光線、航班都照那個時間走，時鐘旁邊會標「重播」。</div>
+  </section>
   <section>
     <h4>時段</h4>
     <div class="row" id="todrow">
@@ -543,7 +573,7 @@ body.v-window.night-in #winview .glass2 { box-shadow:0 0 0 100vmax #12161B, inse
   </section>
   <section>
     <h4>看車節奏</h4>
-    <div class="row" id="pacerow"><button data-v="slow">慢（約 5 分鐘）</button><button data-v="mid">中（約 3 分鐘）</button><button data-v="fast">快（1 分鐘）</button></div>
+    <div class="row" id="pacerow"><button data-v="ride" title="跟著同一班車一路到終點，每隔幾分鐘換個視角">坐到終點</button><button data-v="slow">慢（約 5 分鐘）</button><button data-v="mid">中（約 3 分鐘）</button><button data-v="fast">快（1 分鐘）</button></div>
     <div class="note">漫遊多久換一列車。換車時畫面會淡出再淡入；會優先挑海線、南迴、花東、平溪這些風景好的路段，黃昏去西海岸看夕陽、清晨去東海岸看日出。</div>
     <div class="row"><button id="idlebtn" aria-pressed="true" title="幾秒沒碰畫面，按鈕與字卡會淡掉">介面自動隱藏</button><button id="wakebtn" aria-pressed="true" title="看車時手機螢幕不會自己變暗">螢幕保持亮著</button></div>
   </section>
@@ -564,7 +594,7 @@ body.v-window.night-in #winview .glass2 { box-shadow:0 0 0 100vmax #12161B, inse
 <div id="intro">
   <div class="in">
     <h2>候車室</h2>
-    <p>此刻，全台有數百列火車正在山海之間奔馳。<br>選一列車，跟著它走一段。</p>
+    <p id="introtext">此刻，全台有數百列火車正在山海之間奔馳。<br>選一列車，跟著它走一段。</p>
     <div class="btns">
       <button class="pillbtn primary" id="startroam">開始漫遊</button>
       <button class="pillbtn" id="startpick">自己選一列</button>
