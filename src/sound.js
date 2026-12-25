@@ -37,14 +37,14 @@ const Sound = (() => {
   }
   // 雷聲：低頻的濾波噪音，先一聲裂響再拖長隆隆聲；閃電之後隔一下才傳到（光比聲音快）
   function thunder() {
-    if (!ctx || !ambOn || !storm || ctx.state !== 'running') return;
+    if (!ctx || !ambOn || !storm || ctx.state !== 'running' || master <= 0) return; // 睡前計時到了之後不再打雷
     const t = ctx.currentTime + 0.4 + Math.random() * 1.6, len = 3 + Math.random() * 3, near = Math.random();
     const s = ctx.createBufferSource(); s.buffer = noise; s.loop = true; s.playbackRate.value = 0.5;
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 0.8;
     lp.frequency.setValueAtTime(400 + near * 900, t); lp.frequency.exponentialRampToValueAtTime(90, t + len);
     const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(0.3 + near * 0.35, t + 0.06 + (1 - near) * 0.4);
-    for (let k = 1; k <= 3; k++) { const tk = t + len * k / 4.5; g.gain.linearRampToValueAtTime((0.15 + Math.random() * 0.25) * (1 - k / 5), tk); }
+    g.gain.linearRampToValueAtTime((0.3 + near * 0.35) * master, t + 0.06 + (1 - near) * 0.4);
+    for (let k = 1; k <= 3; k++) { const tk = t + len * k / 4.5; g.gain.linearRampToValueAtTime((0.15 + Math.random() * 0.25) * (1 - k / 5) * master, tk); }
     g.gain.exponentialRampToValueAtTime(0.0001, t + len);
     s.connect(lp); lp.connect(g); g.connect(ctx.destination); s.start(t); s.stop(t + len + 0.1);
   }
@@ -70,7 +70,8 @@ const Sound = (() => {
   }
   // 到站提示音：三個音往上（Sol–Si–Re），輕輕的，不蓋過電台
   function chime() {
-    if (!sfxReady()) return;
+    if (master <= 0 || !sfxReady()) return;
+    sfxOut.gain.value = 0.9 * master; // 睡前計時漸小聲時，提示音也跟著小
     const t = ctx.currentTime + 0.05;
     [[783.99, 0], [987.77, 0.26], [1174.66, 0.52]].forEach(([f, d], i) => bellTone(t + d, f, i === 2 ? 0.07 : 0.06, 1.6));
   }

@@ -175,7 +175,8 @@ const Sleep = { end: 0, min: 0, done: false, radioVol: null };
 const dimEl = $('#dim'), sleepChip = $('#sleepchip');
 function setSleep(min) {
   Sleep.min = min; Sleep.end = min ? Date.now() + min * 60e3 : 0;
-  if (!min) endSleepFade();
+  // 關掉，或在最後 5 分鐘漸暗時改選更長的時間：先把音量與亮度還原，再重新倒數
+  endSleepFade();
   renderSleep(); sleepTick();
 }
 function endSleepFade() {
@@ -211,7 +212,9 @@ function sleepTick() {
     dimEl.style.opacity = String(0.88 * (1 - k));
   }
 }
-Sched.every('sleep', 5000, sleepTick);
+// 不用 Sched：它在分頁切到背景時整個暫停，鎖螢幕或切分頁聽電台時計時就不會到。這裡用自己的計時器，回到前景也立刻補算
+setInterval(sleepTick, 5000);
+document.addEventListener('visibilitychange', sleepTick);
 $('#sleeprow').addEventListener('click', e => { const b = e.target.closest('button[data-v]'); if (b) setSleep(+b.dataset.v); });
 dimEl.addEventListener('click', () => { if (Sleep.done) { endSleepFade(); wantLock(); } });
 
