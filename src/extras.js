@@ -157,7 +157,9 @@ async function loadAlerts() {
   if (!Extras.alerts || Extras.demo) return;
   const cred = TDX_CRED;
   if (Extras.alertBusy) return; Extras.alertBusy = true; // 開頁和按下連線都會觸發，不要重複排
-  const res = await Promise.allSettled(ALERT_SOURCES.map(([label, path]) => TDX.get(path, cred, 0).then(j => parseAlerts(label, j)))).finally(() => { Extras.alertBusy = false; });
+  await loadTdxMeta();
+  // 超過 6 小時沒更新的快訊不顯示（資料停更時，凌晨的「非營運時段」會一直掛到中午）
+  const res = await Promise.allSettled(ALERT_SOURCES.map(([label, path]) => tdxAgeH(path) > 6 ? Promise.resolve([]) : TDX.get(path, cred, 0).then(j => parseAlerts(label, j)))).finally(() => { Extras.alertBusy = false; });
   if (res.every(r => r.status === 'rejected')) throw new Error('營運快訊全部讀不到'); // 交給排程拉長間隔重試，畫面保留原本的快訊
   const seen = new Set(), list = [];
   for (const r of res) if (r.status === 'fulfilled') for (const a of r.value) {
@@ -173,8 +175,14 @@ function setAlerts(list) {
   if (!list.length || !Extras.alerts) { noticeEl.classList.remove('on'); setTimeout(() => { if (!Extras.alertList.length) noticeEl.hidden = true; }, 800); return; }
   nextAlert();
 }
+// 跟拍時只顯示正在看的那條線的快訊；在全台畫面才全部輪播
+const ALERT_SYS = { TRA: '台鐵', THSR: '高鐵', TRTC: '北捷', TYMC: '機捷', TMRT: '中捷', KRTC: '高捷', KLRT: '輕軌' };
+const alertRelevant = a => !S.follow || ALERT_SYS[S.follow.sys] === a.label;
+let alertFollowKey = null;
 function nextAlert() {
-  const list = Extras.alertList; if (!list.length) return;
+  alertFollowKey = S.follow ? S.follow.sys : '';
+  const list = Extras.alertList.filter(alertRelevant);
+  if (!list.length) { clearTimeout(Extras.alertTimer); noticeEl.classList.remove('on'); setTimeout(() => { if (!noticeEl.classList.contains('on')) noticeEl.hidden = true; }, 800); return; }
   const a = list[Extras.alertIdx % list.length]; Extras.alertIdx++;
   noticeEl.hidden = false;
   noticeEl.innerHTML = `<span class="tag">${esc(a.label)}</span><span class="win"><span class="txt">${esc(a.text)}</span></span>${list.length > 1 ? `<span class="n">${(Extras.alertIdx - 1) % list.length + 1}/${list.length}</span>` : ''}`;
@@ -212,6 +220,8 @@ extrasToggle('#alertbtn', 'alerts', on => {
 
 Sched.every('spots', 1000, checkSpots);
 Sched.every('alerts', 5 * 60e3, loadAlerts, { first: 2000, retry: 60e3 });
+// 換跟拍的系統（例如從台鐵換到北捷）時重新挑要顯示的快訊
+Sched.every('alert-follow', 3000, () => { if (Extras.alertList.length && Extras.alerts && (S.follow ? S.follow.sys : '') !== alertFollowKey) { clearTimeout(Extras.alertTimer); nextAlert(); } });
 
 // 網址加上 ?alertdemo 可以預覽跑馬燈的樣子
 if (/[?&]alertdemo\b/.test(location.search)) {

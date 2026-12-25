@@ -156,3 +156,13 @@ test('shortestPath：隨機路網的距離和 Floyd–Warshall 一致', () => {
     near(s, D[i][j], 1e-9);
   }
 });
+
+test('tdxAgeH：資料分支裡這個檔案幾小時前抓的；沒有 meta 時當作是新的', () => {
+  const { ev } = load();
+  assert.equal(ev('tdxAgeH')('v2/Rail/TRA/LiveTrainDelay'), 0);
+  const at = Math.floor(Date.now() / 1000) - 5 * 3600;
+  ev(`TDX_META = { files: { 'v2_Rail_TRA_LiveTrainDelay.json': ${at}, 'v2_Rail_Metro_Alert_TMRT.json': ${at - 20 * 3600} } }`);
+  near(ev('tdxAgeH')('v2/Rail/TRA/LiveTrainDelay'), 5, 0.01);
+  near(ev('tdxAgeH')('v2/Rail/Metro/Alert/TMRT'), 25, 0.01);
+  assert.equal(ev('tdxAgeH')('v3/Rail/TRA/Alert'), 0);
+});

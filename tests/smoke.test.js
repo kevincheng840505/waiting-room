@@ -16,7 +16,7 @@ test('index.html：每段程式語法正確', () => {
 });
 test('index.html：各段程式互相用到的名字壓縮後還在，而且沒有重複宣告', () => {
   const all = inline.join('\n');
-  for (const n of ['updatePositions', 'stepTrains', 'stepPlanes', 'hudFrame', 'tripPos', 'segPoint', 'untangle', 'trackPoint', 'connectTDX']) assert.match(all, new RegExp('function ' + n + '\\('), n);
+  for (const n of ['updatePositions', 'stepTrains', 'stepPlanes', 'hudFrame', 'tripPos', 'segPoint', 'untangle', 'trackPoint', 'connectTDX', 'scenicOf', 'fadeSwap', 'windowCamera', 'loadTdxMeta']) assert.match(all, new RegExp('function ' + n + '\\('), n);
   // 所有 <script> 共用同一個全域：接成一段，重複的 const／let／class 會是語法錯誤
   assert.doesNotThrow(() => new vm.Script(inline.join(';\n')));
 });
@@ -30,4 +30,11 @@ test('index.html：MapLibre 的 integrity 和 vendor/ 的內容相符', () => {
     const h = require('node:crypto').createHash('sha384').update(fs.readFileSync(path.join(root, 'vendor/maplibre-gl-4.7.1', f))).digest('base64');
     assert.match(html, new RegExp(f.replace('.', '\\.') + '" integrity="sha384-' + h.replace(/[+/]/g, '\\$&') + '"'));
   }
+});
+test('加到主畫面：manifest 與圖示都在，網頁有連到', () => {
+  const m = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
+  assert.equal(m.display, 'standalone');
+  for (const i of m.icons) assert.ok(fs.existsSync(path.join(root, i.src)), i.src);
+  assert.ok(html.includes('rel="manifest" href="manifest.webmanifest"'));
+  assert.ok(fs.existsSync(path.join(root, 'icons/apple-touch-icon.png')) && html.includes('icons/apple-touch-icon.png'));
 });

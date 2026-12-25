@@ -493,6 +493,19 @@ function staleDelayMin(meta, now) {
   const min = Math.floor((now / 1000 - at) / 60);
   return min > 45 ? min : 0;
 }
+/* 資料分支的 meta.json（每個檔案最後抓成功的時間）。金鑰失效時資料會停在某一天：
+   誤點與營運快訊太舊就不用，免得中午還掛著凌晨的「非營運時段」，或把幾天前的誤點套到今天的車 */
+let TDX_META = null, TDX_META_AT = 0;
+async function loadTdxMeta() {
+  if (TDX_META && Date.now() - TDX_META_AT < 5 * 60e3) return TDX_META;
+  try { const r = await fetch(TDX_DATA + 'meta.json', { cache: 'no-cache' }); if (r.ok) { TDX_META = await r.json(); TDX_META_AT = Date.now(); } } catch {}
+  return TDX_META;
+}
+// 這個 TDX 路徑的資料幾小時前抓的；不知道（沒有 meta、直接連 TDX）時回傳 0
+function tdxAgeH(path) {
+  const at = TDX_META && TDX_META.files && TDX_META.files[path.replace(/\//g, '_') + '.json'];
+  return at ? Math.max(0, (Date.now() / 1000 - at) / 3600) : 0;
+}
 const TDX = {
   token: null, exp: 0, status: '未連線', ok: false, lastDelay: null,
   async auth(id, secret) {
@@ -776,8 +789,11 @@ const TDX = {
   async loadDelays(cred, isCurrent = () => true, pre) {
     const j = await (pre || this.get('v2/Rail/TRA/LiveTrainDelay', cred, 3));
     if (!isCurrent()) return 0;
+    if (cred.proxy) await loadTdxMeta();
     const map = new Map();
-    for (const d of j) map.set(String(d.TrainNo), d.DelayTime);
+    // 誤點資料超過 3 小時沒更新就當作沒有誤點：舊的誤點套到現在的車只會更不準
+    const stale = cred.proxy && tdxAgeH('v2/Rail/TRA/LiveTrainDelay') > 3;
+    if (!stale) for (const d of j) map.set(String(d.TrainNo), d.DelayTime);
     for (const t of TRIPS) if (t.sys === 'TRA' && t.live) {
       setLiveDelay(t, map.has(t.no) ? map.get(t.no) : 0);
       t.end = t.times[t.times.length - 1].arr + t.liveDelay;

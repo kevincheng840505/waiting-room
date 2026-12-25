@@ -1042,6 +1042,7 @@ const viewName = () => (VIEWS.find(v => v.id === S.view) || VIEWS[0]).name;
 function viewCamera(trip, pos, now, dt) {
   const L = liveryOf(trip), H = L.h * EX, len = trainLength(trip);
   const near = Math.min(len, 0.12);
+  if (S.view === 'window') return windowCamera(trip, pos, L, H, len, dt);
   let from, to, fa, ta, anchor = 'to';
   switch (S.view) {
     case 'persp': {
@@ -1097,6 +1098,17 @@ function viewCamera(trip, pos, now, dt) {
     return camFromTo(fl, drop + el + S.gnd.f, tl2, S.gnd.t);
   }
   return camFromTo(fl, fa + S.gnd.f, tl, ta + S.gnd.t);
+}
+/* 車窗：鏡頭在中間那節車廂外側、窗戶的高度，朝車外、稍微往前看。
+   MapLibre 的俯仰角有上限（約 76～80 度），所以視線會微微往下，看得到近處的地面與遠方的天際線 */
+function windowCamera(trip, pos, L, H, len, dt) {
+  const kc = pos.km - len * 0.45, p = trackPoint(trip, kc), out = Math.sign(sideOffset(trip)) || 1;
+  const from = offsetPt(p, 0, out * (L.w * EX / 2 + 0.3) * M), to = offsetPt(p, 30 * M, out * 120 * M);
+  const fl = unproj(from.x, from.y), tl = unproj(to.x, to.y);
+  const gf = ground(fl), gt = ground(tl);
+  if (!S.gnd || dt > 900) S.gnd = { f: gf, t: gt };
+  else { const k = 1 - Math.exp(-dt / 350); S.gnd.f += (gf - S.gnd.f) * k; S.gnd.t += (gt - S.gnd.t) * k; }
+  return camFromTo(fl, elevAt(trip, kc) + H * 0.62 + S.gnd.f, tl, S.gnd.t);
 }
 /* 固定機位（天橋、月台、頂樓）：位置與高度（公尺，含高架）、列車開過多遠之後換下一個點 */
 function fixedShot(trip, pos, len, H) {
@@ -1155,8 +1167,9 @@ function camFromTo(fl, fa, tl, ta, maxPitch) {
     zoom: Math.min(21, Math.log2(40075016.686 * Math.cos(lat) * ctcd / (512 * D))),
   };
 }
-function follow(trip, { fly = true } = {}) {
+function follow(trip, { fly = true, cut = false } = {}) {
   const changed = trip !== S.follow;
+  S.cut = cut;
   S.follow = trip; S.followPaused = false; S.rel = null; S.ts = null; S.gnd = null;
   closePicker();
   if (changed && S.wx === 'auto') S.realWxAt = 0;
@@ -1179,6 +1192,9 @@ function startCamera(fly) {
     S.rel = null;
     map.once('moveend', () => { if (id === flightId) { S.flying = false; blendCamera(900); } });
     map.flyTo({ ...target, duration: dur, curve: 1.5, essential: true });
+  } else if (S.cut) {
+    // 淡出後換車：直接跳到新機位，不從舊的位置滑過去
+    ++flightId; S.flying = false; S.trans = null; S.cut = false;
   } else {
     ++flightId; S.flying = false; blendCamera(1600);
   }
@@ -1239,16 +1255,22 @@ $('#tiltup').addEventListener('click', () => tilt(-12));
 $('#tiltdown').addEventListener('click', () => tilt(12));
 function renderViewBtn() {
   document.body.classList.toggle('free', !!(S.follow && S.followPaused));
+  document.body.classList.toggle('v-window', !!(S.follow && !S.followPaused && S.view === 'window'));
   const b = $('#viewbtn'); b.textContent = S.follow && S.followPaused ? '◉ 回到' + viewName() : '視角・' + viewName(); b.disabled = !S.follow;
 }
 
 /* 漫遊：每隔一段時間換一列車（偶爾換成機場起降的飛機），偏好行駛中、不同系統的列車，並換個視角 */
-const ROAM_SEC = 60;
+// 漫遊節奏（⚙ 看車節奏）：慢 5 分鐘、中 3 分鐘、快 1 分鐘換一列車
+const ROAM_PACE = { slow: 300, mid: 180, fast: 60 };
+S.pace = ROAM_PACE[store.get('pace', 'slow')] ? store.get('pace', 'slow') : 'slow';
+const roamSec = () => ROAM_PACE[S.pace];
 function pickRoamTrip() {
   const pool = S.positions.filter(p => !p.pos.atStation && p.trip !== S.follow);
   if (!pool.length) return null;
   const lastG = S.follow ? sysGroup(S.follow.sys) : null;
-  const weight = p => (p.trip.sys === 'TRA' ? (p.trip.type === '區間' ? 2 : 5) : p.trip.sys === 'THSR' ? 4 : 2) * (sysGroup(p.trip.sys) === lastG ? 0.4 : 1);
+  // 風景好的路段（海線、南迴、花東⋯）與這個時間適合看的地方（黃昏西海岸、清晨東海岸、夜裡的城市）加重，見 relax.js 的 scenicOf
+  const scen = p => typeof scenicOf === 'function' ? scenicOf(p.trip, p.pos).w : 1;
+  const weight = p => (p.trip.sys === 'TRA' ? (p.trip.type === '區間' ? 2 : 5) : p.trip.sys === 'THSR' ? 4 : 2) * (sysGroup(p.trip.sys) === lastG ? 0.4 : 1) * scen(p);
   const total = pool.reduce((a, p) => a + weight(p), 0);
   let r = Math.random() * total;
   for (const p of pool) { r -= weight(p); if (r <= 0) return p.trip; }
@@ -1283,14 +1305,17 @@ function roamNext() {
     S.roamFlight = F; S.roamAt = performance.now() + 120000; return; }
   const t = pickRoamTrip(); if (!t) return;
   const views = VIEWS.map(v => v.id).filter(v => v !== S.view);
-  S.view = views[Math.floor(Math.random() * views.length)];
-  follow(t);
+  // 車窗視角最像坐在車上發呆，漫遊時多給一點機會
+  const pick = Math.random() < 0.25 && S.view !== 'window' ? 'window' : views[Math.floor(Math.random() * views.length)];
+  // 換車時畫面先淡出，在黑幕後直接跳到下一列車，等圖磚載入一下再淡入（不在全台上空飛來飛去）
+  const go = cut => { S.view = pick; follow(t, { fly: !S.follow, cut }); };
+  if (S.follow && !S.followPaused && typeof fadeSwap === 'function') fadeSwap(() => go(true)); else go(false);
 }
 function setRoam(on) {
   if (!on && S.roamKeep) return;
   S.roam = on; const rb = $('#roambtn'); rb.setAttribute('aria-pressed', String(on)); rb.textContent = on ? '換下一個 ›' : '漫遊';
   rb.title = on ? '漫遊中：按一下換下一列車或飛機' : '每隔一段時間自動換一列車，偶爾去機場看飛機起降';
-  if (on) { S.roamAt = performance.now() + ROAM_SEC * 1000; if (!S.follow || S.followPaused) roamNext(); }
+  if (on) { S.roamAt = performance.now() + roamSec() * 1000; if (!S.follow || S.followPaused) roamNext(); }
 }
 
 /* ---------- 字卡 ---------- */
@@ -1440,11 +1465,20 @@ function renderPicker() {
   rows.sort((a, b) => grp(a.trip) - grp(b.trip) || (TYPE_ORDER[a.trip.type] ?? 9) - (TYPE_ORDER[b.trip.type] ?? 9)
     || (+a.trip.no || 0) - (+b.trip.no || 0) || a.trip.type.localeCompare(b.trip.type));
   const shown = rows.slice(0, 160);
-  plist.innerHTML = shown.length ? shown.map(({ trip: t, pos }) => {
+  const rowHtml = ({ trip: t, pos }, tag) => {
     const ni = nextStopIdx(t, tripMinute(t));
     const where = ni >= 0 ? (pos.atStation && pos.seg === ni ? '停靠 ' : '往 ') + t.nodes[ni].name : '';
-    return `<button data-i="${t.idx}"><span class="c" style="background:${t.color}"></span><span class="n">${esc(trainTitle(t))}</span><span class="d">${esc(t.origin)} → ${esc(t.dest)}</span><span class="s">${esc(where)}</span></button>`;
-  }).join('') + (rows.length > shown.length ? `<div class="empty">另有 ${rows.length - shown.length} 列，請用搜尋縮小範圍</div>` : '')
+    return `<button data-i="${t.idx}"><span class="c" style="background:${t.color}"></span><span class="n">${esc(trainTitle(t))}</span><span class="d">${esc(t.origin)} → ${esc(t.dest)}</span>${tag ? `<span class="tag">${esc(tag)}</span>` : `<span class="s">${esc(where)}</span>`}</button>`;
+  };
+  // 沒有搜尋時，最上面列出幾列正在風景好的路段（或這個時間適合看的地方）行駛的車
+  let top = '';
+  if (!q && typeof scenicOf === 'function') {
+    const best = rows.filter(r => !r.pos.atStation).map(r => ({ r, sc: scenicOf(r.trip, r.pos) })).filter(x => x.sc.w >= 3).sort((a, b) => b.sc.w - a.sc.w);
+    const seen = new Set(), pick = [];
+    for (const x of best) { if (seen.has(x.sc.name)) continue; seen.add(x.sc.name); pick.push(x); if (pick.length >= 4) break; }
+    if (pick.length) top = `<div class="pick-h">現在適合看</div>` + pick.map(x => rowHtml(x.r, x.sc.label)).join('') + `<div class="pick-h">全部列車</div>`;
+  }
+  plist.innerHTML = shown.length ? top + shown.map(r => rowHtml(r)).join('') + (rows.length > shown.length ? `<div class="empty">另有 ${rows.length - shown.length} 列，請用搜尋縮小範圍</div>` : '')
     : `<div class="empty">${q ? '目前沒有符合的行駛中列車' : '這個時間沒有行駛中的列車'}</div>`;
 }
 $('#pickbtn').addEventListener('click', openPicker);
@@ -1503,7 +1537,7 @@ function renderClock() {
 
 /* ---------- 工具列 ---------- */
 // 漫遊中再按一下就直接換下一列車；按「離開」或自己選車才會停止漫遊
-$('#roambtn').addEventListener('click', () => { if (S.roam) { S.roamAt = performance.now() + ROAM_SEC * 1000; roamNext(); } else setRoam(true); });
+$('#roambtn').addEventListener('click', () => { if (S.roam) { S.roamAt = performance.now() + roamSec() * 1000; roamNext(); } else setRoam(true); });
 // 漫遊時正在看飛機：按飛機字卡的「離開」或 Esc 也一併停止漫遊
 window.addEventListener('click', e => { if (S.roam && e.target.closest && e.target.closest('#airexit, #airexit2')) setRoam(false); }, true);
 window.addEventListener('keydown', e => { if (S.roam && e.key === 'Escape' && typeof AIR !== 'undefined' && AIR.watch && !e.target.matches('input, textarea')) setRoam(false); }, true);
@@ -1622,7 +1656,7 @@ function renderSkyPanel() {
   document.querySelectorAll('#todrow button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === S.tod)));
   document.querySelectorAll('#wxrow button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === S.wx)));
   const W = WEATHER[lookWx()];
-  $('#skybtn').innerHTML = WX_ICON[lookWx()] || WX_ICON.clear;
+  $('#skybtn').innerHTML = (WX_ICON[lookWx()] || WX_ICON.clear) + '<span>光線與天氣</span>';
   const r = S.realWx;
   $('#wxnote').textContent = r ? `所在位置即時天氣：${WEATHER[r.wx].name} ${r.temp}°C（Open-Meteo，每 10 分鐘更新）` : '即時天氣讀取中，或目前無法取得（先顯示晴天）。';
 }
@@ -1678,7 +1712,15 @@ async function connectTDX(cred, quiet) {
     perfMark('捷運官方資料套用');
     const ml = metro ? metro.covered.size : 0;
     let upd = '';
-    try { const mt = await (await fetch(TDX_DATA + 'meta.json', { cache: 'no-cache' })).json(); if (mt.updated) upd = `（TDX 資料更新於 ${new Date(mt.updated * 1000 + TW).toISOString().slice(11, 16)}，約每 10 分鐘更新）`; const stale = staleDelayMin(mt, Date.now()); if (stale) upd += `<br>⚠ 台鐵即時誤點已經 ${stale} 分鐘沒有更新，畫面上的誤點可能不準。`; } catch {}
+    try {
+      const mt = await loadTdxMeta();
+      if (mt && mt.updated) {
+        const ageH = (Date.now() / 1000 - mt.updated) / 3600, when = new Date(mt.updated * 1000 + TW).toISOString();
+        upd = ageH > 20 ? `（TDX 資料停在 ${when.slice(5, 10).replace('-', '/')} ${when.slice(11, 16)}，目前用那天的時刻表；誤點與營運快訊太舊，先不顯示）` : `（TDX 資料更新於 ${when.slice(11, 16)}，約每 10 分鐘更新）`;
+        const stale = staleDelayMin(mt, Date.now());
+        if (stale && ageH <= 20) upd += stale > 180 ? `<br>⚠ 台鐵即時誤點已經 ${stale} 分鐘沒有更新，先不套用誤點。` : `<br>⚠ 台鐵即時誤點已經 ${stale} 分鐘沒有更新，畫面上的誤點可能不準。`;
+      }
+    } catch {}
     if (!isCurrent()) return;
     tdxStatus(`已載入 ${trips.length} 班台鐵與高鐵當日時刻，${d} 列台鐵即時誤點` + (ml ? `；${ml} 條捷運／輕軌改用官方行駛時間與班距（${metro.trips.length} 班）。` : metro && metro.trips.length ? `；捷運依官方資料加開 ${metro.trips.length} 班區間車，全線仍用班表推估。` : '；捷運與輕軌沿用班表推估。') + upd);
     // 每分鐘讀一次誤點，跨日就重新載入當日時刻；分頁在背景時暫停、回到前景立刻補讀，讀取失敗逐次拉長間隔（見 sched.js）
@@ -1702,7 +1744,7 @@ async function connectTDX(cred, quiet) {
 function closeIntro(then) {
   const intro = $('#intro');
   intro.classList.add('out');
-  S.started = true; syncTerrain(true); // 開場畫面後面只畫平面，按下開始才開 3D 地形
+  S.started = true; document.body.classList.add('started'); syncTerrain(true); // 開場畫面後面只畫平面，按下開始才開 3D 地形
   setTimeout(() => { intro.hidden = true; }, 1300);
   // 上次離開時電台開著：按開始（使用者點擊，瀏覽器才肯出聲）就接著播上次那台
   if (store.get('radio', false) && Radio.last()) playRadio(Radio.last());
@@ -1834,7 +1876,7 @@ function stepTrains(now) {
   } else if (S.follow || (S.nearby && S.nearby.length)) pushFocusFrame();
   stepCamera(now, dt);
   Precip.step(dt, now);
-  if (S.roam && !S.flying && (now > S.roamAt || roamFlightDone())) { S.roamAt = now + ROAM_SEC * 1000; roamNext(); }
+  if (S.roam && !S.flying && (now > S.roamAt || roamFlightDone())) { S.roamAt = now + roamSec() * 1000; roamNext(); }
   if (now - lastUi > 500) {
     lastUi = now; renderClock(); renderCaption(); applyLook();
     if (!picker.hidden && document.activeElement !== pq) renderPicker();
