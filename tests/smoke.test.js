@@ -38,3 +38,13 @@ test('加到主畫面：manifest 與圖示都在，網頁有連到', () => {
   assert.ok(html.includes('rel="manifest" href="manifest.webmanifest"'));
   assert.ok(fs.existsSync(path.join(root, 'icons/apple-touch-icon.png')) && html.includes('icons/apple-touch-icon.png'));
 });
+
+test('第二輪放鬆改版：重播、坐到終點、旅程手帳的介面與程式都在', () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  for (const id of ['replayrow', 'replaytag', 'journalbtn', 'jstats', 'jlist']) assert.ok(html.includes(`id="${id}"`), id);
+  assert.ok(html.includes('data-v="ride"'));
+  const app = fs.readFileSync(path.join(root, 'src/app.js'), 'utf8');
+  assert.match(app, /function setReplay\(/);
+  assert.match(app, /function cabCamera\(/);
+  assert.match(app, /ride: Infinity/);
+});

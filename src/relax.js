@@ -13,11 +13,12 @@ moreBtn.addEventListener('click', e => {
   e.stopPropagation();
   const open = moreMenu.hidden;
   // 選單和面板在同一個角落：打開選單時先把面板收起來
-  if (open) { settings.hidden = true; sky.hidden = true; musicPanel.hidden = true; }
+  if (open) { settings.hidden = true; sky.hidden = true; musicPanel.hidden = true; $('#journal').hidden = true; }
   setMenu(open);
 });
 // 選單裡的按鈕各自處理完之後（冒泡到這裡）收起選單
-moreMenu.addEventListener('click', e => { if (e.target.closest('button')) setMenu(false); });
+// （按鈕自己的處理可能已經重畫內容，e.target 會脫離文件，所以不用 closest 判斷）
+moreMenu.addEventListener('click', e => { if (e.target !== moreMenu) setMenu(false); });
 document.addEventListener('pointerdown', e => { if (!moreMenu.hidden && !e.target.closest('#tools')) setMenu(false); }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !moreMenu.hidden) setMenu(false); });
 // 打開其他面板時選單一定收起來
@@ -28,7 +29,8 @@ const Relax = {
   idleOn: store.get('idleUi', true), wakeOn: store.get('wakeLock', true),
   idleMs: 6000, lastAct: performance.now(), lock: null,
 };
-const anyPanelOpen = () => !picker.hidden || !settings.hidden || !sky.hidden || !musicPanel.hidden || !moreMenu.hidden
+const journalPanel = $('#journal');
+const anyPanelOpen = () => !picker.hidden || !settings.hidden || !sky.hidden || !musicPanel.hidden || !moreMenu.hidden || !journalPanel.hidden
   || (typeof popup !== 'undefined' && popup && popup.isOpen && popup.isOpen());
 function wakeUi() { Relax.lastAct = performance.now(); if (document.body.classList.contains('idle')) document.body.classList.remove('idle'); }
 function idleTick() {
@@ -71,7 +73,8 @@ for (const b of startBtns) b.addEventListener('click', () => setTimeout(wantLock
 const fader = $('#fader');
 let fading = false;
 function fadeSwap(go) {
-  if (fading) return; fading = true;
+  if (fading) { try { go(); } catch (e) { console.error(e); } return; } // 已經在黑幕後面：直接換
+  fading = true;
   fader.classList.add('on');
   setTimeout(() => {
     try { go(); } catch (e) { console.error(e); }
@@ -158,7 +161,7 @@ const Train = { v: 0, trip: null, atSt: null };
 function stepTrainSound() {
   const t = S.follow;
   document.body.classList.toggle('night-in', lookHour() >= 18.6 || lookHour() < 5.4);
-  if (!t || !S.started || (typeof AIR !== 'undefined' && AIR.watch)) { Train.trip = null; Train.v = 0; Sound.train(null); return; }
+  if (!t || !S.started || (typeof AIR !== 'undefined' && AIR.watch)) { Train.trip = null; Train.v = 0; Sound.train(null); journalStep(null); return; }
   const m = curMin(), p = tripPos(t, m), p0 = tripPos(t, m - 1 / 60);
   if (!p) { Sound.train(null); return; }
   const v = p0 ? Math.max(0, (p.km - p0.km) * 1000) : 0;
@@ -166,6 +169,7 @@ function stepTrainSound() {
   Train.v += (v - Train.v) * 0.3;
   const stopped = p.atStation && Train.atSt === false, depart = !p.atStation && Train.atSt === true;
   Train.atSt = p.atStation;
+  journalStep(t, p, stopped);
   const L = liveryOf(t);
   Sound.train({ v: Train.v, sys: t.sys, carLen: L.len, inside: S.view === 'window' || S.view === 'cab', stopped, depart });
 }
@@ -228,7 +232,8 @@ function renderRelaxBtns() {
 $('#pacerow').addEventListener('click', e => {
   const b = e.target.closest('button[data-v]'); if (!b) return;
   S.pace = b.dataset.v; store.set('pace', S.pace);
-  if (S.roam) S.roamAt = Math.min(S.roamAt, performance.now() + roamSec() * 1000);
+  const at = performance.now() + roamSec() * 1000; // 坐到終點是 Infinity：不再排換車
+  if (S.roam) S.roamAt = S.pace === 'ride' ? at : Math.min(S.roamAt, at);
   renderRelaxBtns();
 });
 $('#idlebtn').addEventListener('click', () => { Relax.idleOn = !Relax.idleOn; store.set('idleUi', Relax.idleOn); wakeUi(); renderRelaxBtns(); });
@@ -238,6 +243,98 @@ $('#trainvol').value = String(Math.round(Sound.trainVol * 100));
 $('#trainvol').addEventListener('input', e => Sound.setTrainVol(e.target.value / 100));
 renderRelaxBtns(); renderSleep();
 
+/* ---------- 重播：深夜沒有車的時候看今天稍早的時段（app.js 的 setReplay） ---------- */
+function renderReplayBtns() {
+  document.querySelectorAll('#replayrow button').forEach(b => b.setAttribute('aria-pressed', String(S.shift ? +b.dataset.v === S.replayHour : b.dataset.v === 'now')));
+}
+$('#replayrow').addEventListener('click', e => {
+  const b = e.target.closest('button[data-v]'); if (!b) return;
+  const go = () => setReplay(b.dataset.v === 'now' ? null : +b.dataset.v);
+  if (S.follow && !S.followPaused) fadeSwap(go); else go();
+});
+renderReplayBtns();
+// 凌晨 0:30～5:30 幾乎沒有列車：開場直接提議看黃昏的重播
+(function lateNightIntro() {
+  const h = minOfDay(Date.now()) / 60;
+  if (h < 0.5 || h >= 5.5) return;
+  $('#introtext').innerHTML = '現在是深夜，列車都回車庫休息了。<br>不如看看今天黃昏的列車，陪你到睡前。';
+  const roam = $('#startroam');
+  roam.textContent = '看黃昏的重播';
+  // 比 app.js 的處理先執行：先把時間調到黃昏，漫遊才挑得到車
+  document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#startroam') && !S.shift) setReplay(17); }, true);
+  const live = document.createElement('button');
+  live.className = 'pillbtn'; live.textContent = '看現在'; live.disabled = roam.disabled;
+  live.addEventListener('click', () => closeIntro(() => {}));
+  $('#startpick').replaceWith(live);
+  const t = setInterval(() => { if (!roam.disabled) { live.disabled = false; clearInterval(t); } }, 300);
+})();
+
+/* ---------- 坐到終點：不換車，但每隔幾分鐘換個視角（淡出淡入） ---------- */
+const RIDE_VIEWS = ['window', 'cab', 'persp', 'chase', 'window', 'orbit', 'cab', 'aerial'];
+let rideAt = 0, rideIdx = 0, rideTrip = null;
+Sched.every('ride-view', 5000, () => {
+  if (!S.roam || S.pace !== 'ride' || !S.follow || S.followPaused || S.flying || anyPanelOpen()) { rideAt = 0; return; }
+  const now = performance.now();
+  if (S.follow !== rideTrip || !rideAt) { rideTrip = S.follow; rideAt = now + 240e3; return; }
+  if (now < rideAt) return;
+  rideAt = now + 240e3;
+  let v = RIDE_VIEWS[rideIdx++ % RIDE_VIEWS.length]; if (v === S.view) v = RIDE_VIEWS[rideIdx++ % RIDE_VIEWS.length];
+  fadeSwap(() => { S.cut = true; setView(v); });
+});
+
+/* ---------- 旅程手帳：陪過哪些車、走了多遠、到過哪些站（只存在這台裝置） ---------- */
+const Journal = { data: store.get('journal', null) || { km: 0, min: 0, trips: [], st: {} }, cur: null, last: 0, dirty: false };
+function journalCommit() {
+  const c = Journal.cur; Journal.cur = null;
+  if (!c) return;
+  const D = Journal.data;
+  // 列車剛到終點（tripPos 之後就是 null，取樣幾乎碰不到到站那一刻）：補記終點站
+  const n = c.trip.times.length - 1; let ago = curMin() - effTime(c.trip, n, 'arr'); if (ago < -720) ago += 1440;
+  if (ago >= 0 && ago < 3 && !tripPos(c.trip, curMin())) {
+    const name = c.trip.nodes[n].name;
+    if (c.to !== name) { c.to = name; D.st[name] = (D.st[name] || 0) + 1; Journal.dirty = true; }
+  }
+  if (c.min < 1) { if (Journal.dirty) journalSave(); return; }
+  D.trips.unshift({ t: c.t0, n: c.title, a: c.from, b: c.to, min: Math.round(c.min), km: Math.round(c.km * 10) / 10 });
+  D.trips.length = Math.min(D.trips.length, 30);
+  journalSave();
+}
+function journalSave() { Journal.dirty = false; store.set('journal', Journal.data); if (!journalPanel.hidden) renderJournal(); }
+function journalStep(trip, pos, stopped) {
+  const now = performance.now(), dt = Journal.last ? Math.min(2, (now - Journal.last) / 1000) : 0; Journal.last = now;
+  if (!trip || !pos || S.followPaused) { if (Journal.cur) journalCommit(); return; }
+  let c = Journal.cur;
+  if (!c || c.trip !== trip) {
+    journalCommit();
+    const st = trip.nodes[pos.seg];
+    c = Journal.cur = { trip, title: trainTitle(trip), t0: Date.now(), from: st ? st.name : trip.origin, to: st ? st.name : trip.origin, km: 0, min: 0 };
+  }
+  const D = Journal.data, km = Train.v * dt / 1000;
+  c.km += km; c.min += dt / 60; D.km += km; D.min += dt / 60; Journal.dirty = true;
+  if (stopped && trip.times[pos.seg] && trip.times[pos.seg].stop) {
+    const name = trip.nodes[pos.seg].name;
+    c.to = name; D.st[name] = (D.st[name] || 0) + 1;
+    journalSave();
+  }
+}
+Sched.every('journal-save', 30e3, () => { if (Journal.dirty) journalSave(); });
+addEventListener('pagehide', () => { journalCommit(); if (Journal.dirty) store.set('journal', Journal.data); });
+function renderJournal() {
+  const D = Journal.data, c = Journal.cur;
+  const hrs = D.min >= 90 ? (D.min / 60).toFixed(1) + ' 小時' : Math.round(D.min) + ' 分鐘';
+  $('#jstats').innerHTML = `<div><b>${Math.round(D.km).toLocaleString()}</b><span>公里</span></div><div><b>${Object.keys(D.st).length}</b><span>到過的車站</span></div><div><b>${esc(hrs.split(' ')[0])}</b><span>${esc(hrs.split(' ')[1])}看車</span></div>`;
+  const rows = (c && c.min >= 1 ? [{ n: c.title, a: c.from, b: c.to, min: Math.round(c.min), km: c.km, now: true }] : []).concat(D.trips);
+  $('#jlist').innerHTML = rows.length ? rows.slice(0, 12).map(r => `<div class="j"><b>${esc(r.n)}</b><span>${esc(r.a === r.b ? r.a + ' 附近' : r.a + ' → ' + r.b)}</span><i>${r.now ? '正在看 · ' : ''}${r.min} 分 · ${Math.round(r.km)} km</i></div>`).join('')
+    : '<div class="empty">還沒有紀錄。跟著一班車坐一段，這裡就會記下來。</div>';
+}
+$('#journalbtn').addEventListener('click', () => {
+  journalPanel.hidden = !journalPanel.hidden;
+  if (!journalPanel.hidden) { settings.hidden = true; sky.hidden = true; musicPanel.hidden = true; closePicker(); renderJournal(); }
+});
+$('#jclear').addEventListener('click', () => { Journal.data = { km: 0, min: 0, trips: [], st: {} }; Journal.cur = null; journalSave(); renderJournal(); });
+// 開其他面板時把手帳收起來
+for (const id of ['#setbtn', '#skybtn', '#musicbtn', '#pickbtn']) $(id).addEventListener('click', () => { journalPanel.hidden = true; });
+
 // 雨滴每一格畫（只有車窗視角下雨時才有東西畫），火車聲每 0.1 秒算一次
 let lastSnd = 0;
 (function relaxFrame(now) {
@@ -245,3 +342,4 @@ let lastSnd = 0;
   try { stepDrops(now); } catch (e) { console.error(e); }
   if (now - lastSnd > 100) { lastSnd = now; try { stepTrainSound(); } catch (e) { console.error(e); } }
 })(performance.now());
+
