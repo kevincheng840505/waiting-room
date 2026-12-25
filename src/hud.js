@@ -4,7 +4,7 @@
    全部跟著模擬即時更新，不另外連任何伺服器 */
 const HUD_Q = new URLSearchParams(location.search).get('hud');
 const HUD = {
-  on: HUD_Q != null ? HUD_Q !== '0' : store.get('hud', !COARSE && innerWidth >= 900),
+  on: HUD_Q != null ? HUD_Q !== '0' : store.get('hud', false) /* 預設關：候車室要的是安靜的畫面，想看儀表板再從「更多」打開 */,
   routes: store.get('routes', true),
   tab: store.get('hudTab', 'rail'),
   prev: new Map(),   // trip → 上一次的狀態（偵測發車、到站，產生事件）

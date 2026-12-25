@@ -2,6 +2,13 @@
 <meta name="description" content="候車室：全台鐵道與航班 3D 即時動態。選一列車，跟著它穿過山海與城市。">
 <meta name="application-name" content="候車室">
 <meta name="apple-mobile-web-app-title" content="候車室">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#070C12">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="候車室">
 <meta property="og:title" content="候車室">
@@ -208,7 +215,7 @@ body.clean #aircap { display:none !important; }
 #intro h2 { margin:0; font-family:var(--font-display); font-weight:900; font-size:clamp(40px, 11vw, 72px); letter-spacing:.24em; padding-left:.24em; text-shadow:0 2px 30px rgba(0,0,0,.5); }
 #intro p { color:var(--muted); font-size:15px; line-height:1.9; margin:14px 0 26px; }
 #intro .btns { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; }
-#intro small { display:block; color:var(--faint); font-size:12px; margin-top:22px; }
+#intro small { display:block; color:var(--muted); font-size:12px; margin-top:22px; text-shadow:0 1px 8px rgba(0,0,0,.8); }
 
 /* 車站浮窗 */
 .maplibregl-popup-content { background:var(--glass-strong) !important; color:var(--ink); border-radius:14px !important; padding:12px 14px !important; border:1px solid var(--line); backdrop-filter:blur(16px); min-width:220px; font-family:var(--font-body); box-shadow:0 10px 30px rgba(0,0,0,.4) !important; }
@@ -345,27 +352,77 @@ body.hud #nextdep { display:flex; }
   body.hud #caption { bottom:calc(env(safe-area-inset-bottom,0px) + 112px); }
   body.hud .maplibregl-ctrl-bottom-right { bottom:auto; }
   #hudB { height:32px; } #hudtk .ev { font-size:12px; }
-  #hudbtn { display:none; } /* 手機工具列放不下，改從 ⚙ 設定開關 */
-  #sharebtn { display:none; } /* 手機改用字卡上的「分享」 */
+  #moremenu #hudbtn { display:none; } /* 手機畫面放不下指揮台的左右兩欄，改從 ⚙ 設定開關 */
 }
+
+/* ---------- 放鬆看車（src/relax.js） ---------- */
+/* 右上角只留電台與「更多」，其餘收進選單 */
+#tools { align-items:flex-start; }
+#moremenu { position:absolute; top:48px; right:0; display:flex; flex-direction:column; gap:2px; padding:6px; border-radius:16px; min-width:176px; background:var(--glass-strong); z-index:22; }
+#moremenu .mi { display:flex; align-items:center; gap:12px; height:42px; padding:0 14px 0 10px; border:0; border-radius:11px; background:transparent; color:var(--ink); font-size:14px; text-align:left; white-space:nowrap; }
+#moremenu .mi:hover { background:rgba(255,255,255,.08); }
+#moremenu .mi[aria-pressed="true"] { color:var(--accent); }
+#moremenu .mi svg { flex:none; opacity:.9; }
+#morebtn[aria-expanded="true"] { background:var(--ink); color:#0B1118; }
+#brand .clock { opacity:.72; font-size:clamp(16px, 4.4vw, 22px); }
+/* 一陣子沒碰畫面：按鈕、字卡慢慢淡掉，只留列車；點一下或動滑鼠就回來 */
+#brand, #tools, #dock, #caption, #notice, #tilt, .maplibregl-ctrl-attrib, #sleepchip { transition:opacity 1.2s ease; }
+body.idle #brand, body.idle #tools, body.idle #dock, body.idle #caption, body.idle #notice, body.idle #tilt, body.idle .maplibregl-ctrl-attrib, body.idle #sleepchip { opacity:0 !important; pointer-events:none !important; }
+body.idle, body.idle #map canvas { cursor:none; }
+.hud { transition:opacity 1.2s ease; }
+body.idle .hud { opacity:0 !important; pointer-events:none !important; }
+body.v-window #hudL, body.v-window #hudR { display:none !important; }
+/* 「下一站」字卡出現時，沿線景點字幕先讓位（兩個在同一個位置） */
+body:has(#arrive.on) #spotcap { opacity:0 !important; }
+/* 開場畫面後面不露出按鈕 */
+body:not(.started) #brand, body:not(.started) #tools, body:not(.started) #dock, body:not(.started) #notice, body:not(.started) .maplibregl-ctrl-attrib { opacity:0 !important; pointer-events:none !important; }
+/* 漫遊換車：畫面淡出、換到下一列車再淡入 */
+#fader { position:fixed; inset:0; z-index:3; background:#05080C; opacity:0; pointer-events:none; transition:opacity .8s ease; }
+#fader.on { opacity:1; }
+/* 車窗視角：從車廂裡看出去，窗框、窗台、雨天玻璃上的雨滴 */
+#winview { position:fixed; inset:0; z-index:2; pointer-events:none; display:none; }
+body.v-window #winview { display:block; }
+#winview .glass2 { position:absolute; left:6%; right:6%; top:max(9%, calc(env(safe-area-inset-top,0px) + 64px)); bottom:max(15%, calc(env(safe-area-inset-bottom,0px) + 168px)); border-radius:min(9vw, 46px);
+  box-shadow:0 0 0 100vmax #1A2027, inset 0 0 0 6px #2B333C, inset 0 0 0 9px #11161C, inset 0 0 60px rgba(0,0,0,.35); }
+#winview .glass2::after { content:''; position:absolute; inset:0; border-radius:inherit; background:linear-gradient(115deg, rgba(255,255,255,.07), rgba(255,255,255,0) 38%, rgba(255,255,255,0) 70%, rgba(255,255,255,.05)); }
+#winview canvas { position:absolute; inset:0; width:100%; height:100%; border-radius:inherit; }
+#winview .sill { position:absolute; left:3%; right:3%; bottom:calc(max(15%, calc(env(safe-area-inset-bottom,0px) + 168px)) - 22px); height:22px; border-radius:6px; background:linear-gradient(180deg, #3A434D, #262D35); box-shadow:0 6px 18px rgba(0,0,0,.4); }
+body.v-window.night-in #winview .glass2 { box-shadow:0 0 0 100vmax #12161B, inset 0 0 0 6px #232A31, inset 0 0 0 9px #0C1014, inset 0 0 60px rgba(0,0,0,.45); }
+/* 睡前計時：畫面慢慢變暗 */
+#dim { position:fixed; inset:0; z-index:30; background:#000; opacity:0; pointer-events:none; transition:opacity 4s linear; }
+#dim.done { pointer-events:auto; cursor:pointer; }
+#sleepchip { position:fixed; left:max(16px, env(safe-area-inset-left,0px)); top:calc(env(safe-area-inset-top,0px) + 50px); z-index:5; font:12px var(--font-mono); color:var(--muted); pointer-events:none; text-shadow:0 1px 8px rgba(0,0,0,.6); }
+.panel .row input[type=range] { flex:1; min-width:120px; accent-color:var(--accent); }
+.panel details { margin-top:4px; }
+.panel details summary { cursor:pointer; font-size:13px; color:var(--muted); padding:6px 0; }
+.panel details[open] summary { color:var(--ink); }
+#plist .pick-h { font-size:11px; letter-spacing:.2em; color:var(--accent); margin:6px 4px 4px; }
+#plist .tag { flex:none; font-size:11.5px; color:var(--accent); border:1px solid rgba(242,196,109,.4); border-radius:999px; padding:1px 8px; margin-left:auto; }
 @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
 </style>
 
 <div id="map" aria-label="全台鐵道 3D 地圖"></div>
 <div id="fogveil" aria-hidden="true"></div>
 <canvas id="precip" aria-hidden="true"></canvas>
+<div id="winview" aria-hidden="true"><div class="glass2"><canvas id="windrops"></canvas></div><div class="sill"></div></div>
+<div id="fader" aria-hidden="true"></div>
+<div id="dim" aria-hidden="true"></div>
+<div id="sleepchip" hidden></div>
 
 <div id="brand"><div class="clock"><b id="clock">--:--</b></div></div>
 
 
 <div id="tools">
-  <button class="ib" id="hudbtn" aria-pressed="false" title="指揮台（H）：發車看板、營運狀態、時間軸與事件" aria-label="指揮台"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1"/><rect x="14" y="4" width="7" height="9" rx="1"/><path d="M14 17h7M14 20h4"/></svg></button>
   <button class="ib" id="musicbtn" aria-pressed="false" title="台灣電台" aria-label="台灣電台"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg></button>
-  <button class="ib" id="skybtn" title="光線與天氣" aria-label="光線與天氣"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg></button>
-  <button class="ib" id="overview" title="回到全台" aria-label="回到全台"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
-  <button class="ib" id="cleanbtn" title="隱藏介面（F）" aria-label="隱藏介面" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
-  <button class="ib" id="sharebtn" title="分享連結：直接開到這班車或這個畫面" aria-label="分享連結"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M6 12v6.5A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5V12"/></svg></button>
-  <button class="ib" id="setbtn" title="設定" aria-label="設定"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
+  <button class="ib" id="morebtn" aria-expanded="false" aria-controls="moremenu" title="更多" aria-label="更多"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></button>
+  <div id="moremenu" class="glass" hidden>
+    <button class="mi" id="skybtn" title="光線與天氣" aria-label="光線與天氣"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg><span>光線與天氣</span></button>
+    <button class="mi" id="overview" title="回到全台" aria-label="回到全台"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>回到全台</span></button>
+    <button class="mi" id="sharebtn" title="分享連結：直接開到這班車或這個畫面" aria-label="分享連結"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V4M8 8l4-4 4 4"/><path d="M6 12v6.5A1.5 1.5 0 0 0 7.5 20h9a1.5 1.5 0 0 0 1.5-1.5V12"/></svg><span>分享連結</span></button>
+    <button class="mi" id="hudbtn" aria-pressed="false" title="指揮台（H）：發車看板、營運狀態、時間軸與事件" aria-label="指揮台"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1"/><rect x="14" y="4" width="7" height="9" rx="1"/><path d="M14 17h7M14 20h4"/></svg><span>指揮台</span></button>
+    <button class="mi" id="cleanbtn" title="隱藏介面（F）" aria-label="隱藏介面" aria-pressed="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg><span>隱藏介面</span></button>
+    <button class="mi" id="setbtn" title="設定" aria-label="設定"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg><span>設定</span></button>
+  </div>
 </div>
 
 <div id="tilt" aria-label="調整傾斜">
@@ -426,8 +483,14 @@ body.hud #nextdep { display:flex; }
   </section>
   <section>
     <h4>環境音</h4>
-    <div class="row"><button id="ambbtn" aria-pressed="true">雨聲與雷聲</button><button id="sfxbtn" aria-pressed="true">到站提示音</button></div>
-    <div class="note">跟著天氣出聲（下雨、雷雨時），和電台分開：電台停了雨聲照樣會下。跟拍的列車快到站時響一聲提示音。</div>
+    <div class="row"><button id="trainsndbtn" aria-pressed="true">火車聲</button><button id="ambbtn" aria-pressed="true">雨聲與雷聲</button><button id="sfxbtn" aria-pressed="true">到站提示音</button></div>
+    <div class="row"><label class="rvol" style="flex:1">火車聲音量<input type="range" id="trainvol" min="0" max="100" value="60" aria-label="火車聲音量"></label></div>
+    <div class="note">火車聲：跟拍的列車壓過鐵軌接縫的喀噠聲、車廂低鳴，進站停車時放氣，台鐵開車前偶爾鳴笛；在車窗、車頭視角聽起來像坐在車上。雨聲跟著天氣。都和電台分開調。</div>
+  </section>
+  <section>
+    <h4>睡前計時</h4>
+    <div class="row" id="sleeprow"><button data-v="0" aria-pressed="true">關</button><button data-v="30">30 分</button><button data-v="60">60 分</button><button data-v="90">90 分</button></div>
+    <div class="note" id="sleepnote">時間到之前 5 分鐘，聲音慢慢變小、畫面慢慢變暗，最後停在安靜的畫面。點一下畫面就回來。</div>
   </section>
 </section>
 
@@ -479,6 +542,14 @@ body.hud #nextdep { display:flex; }
     </div>
   </section>
   <section>
+    <h4>看車節奏</h4>
+    <div class="row" id="pacerow"><button data-v="slow">慢（約 5 分鐘）</button><button data-v="mid">中（約 3 分鐘）</button><button data-v="fast">快（1 分鐘）</button></div>
+    <div class="note">漫遊多久換一列車。換車時畫面會淡出再淡入；會優先挑海線、南迴、花東、平溪這些風景好的路段，黃昏去西海岸看夕陽、清晨去東海岸看日出。</div>
+    <div class="row"><button id="idlebtn" aria-pressed="true" title="幾秒沒碰畫面，按鈕與字卡會淡掉">介面自動隱藏</button><button id="wakebtn" aria-pressed="true" title="看車時手機螢幕不會自己變暗">螢幕保持亮著</button></div>
+  </section>
+  <details>
+  <summary>關於資料與操作</summary>
+  <section>
     <h4>TDX 即時資料</h4>
     <div class="note">本站已內建 <a href="https://tdx.transportdata.tw/" target="_blank" rel="noopener">TDX</a> 運輸資料，不用自己申請金鑰：台鐵與高鐵用當日官方時刻表，台鐵套用即時誤點（資料約每 10 分鐘更新）；捷運與輕軌用官方站間行駛時間、各時段班距與首末班車；機場用當日航班。連不上時自動改用班表推估。</div>
     <div id="tdxstatus">連線中…</div>
@@ -487,6 +558,7 @@ body.hud #nextdep { display:flex; }
     <h4>說明</h4>
     <div class="note">R 漫遊、V 切換視角、H 指揮台、N 跟拍下一班發車、D 白天／夜晚、M 播放／停止電台、F 隱藏介面、Esc 離開跟車。軌道與底圖 © OpenStreetMap 貢獻者，真實地圖影像 © 內政部國土測繪中心（備援 Esri），建物外框 © OpenStreetMap 貢獻者（OpenFreeMap 圖磚），地標模型依 OSM 位置與高度自製，地形 © Mapzen／AWS Terrain Tiles，電台清單來自 Radio Browser，環境音由瀏覽器即時合成。</div>
   </section>
+  </details>
 </section>
 
 <div id="intro">
@@ -497,7 +569,7 @@ body.hud #nextdep { display:flex; }
       <button class="pillbtn primary" id="startroam">開始漫遊</button>
       <button class="pillbtn" id="startpick">自己選一列</button>
     </div>
-    <small>漫遊會自動換車、換視角，也會去機場看飛機 · 建議開啟聲音</small>
+    <small>漫遊會慢慢換車、換視角，放著看就好 · 建議開啟聲音</small>
   </div>
 </div>
 
@@ -516,3 +588,4 @@ body.hud #nextdep { display:flex; }
 <script>/*EXTRAS*/</script>
 <script>/*AIR*/</script>
 <script>/*HUD*/</script>
+<script>/*RELAX*/</script>

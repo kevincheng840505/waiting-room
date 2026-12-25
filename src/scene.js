@@ -617,6 +617,7 @@ function stationPeople(node, R, idx, m, out, cap) {
 // 每個視角都避開被樓擋住：要嘛夠高往下看，要嘛站在軌道上方或沿著軌道看（軌道穿過的建物不畫，沿線視線是空的）
 const VIEWS = [
   { id: 'persp', name: '透視' },   // 斜上方，看整列車與周圍街區
+  { id: 'window', name: '車窗' },  // 坐在靠窗的位子往外看：窗框、窗台，雨天玻璃上有雨滴
   { id: 'chase', name: '追車' },   // 後上方跟著
   { id: 'bridge', name: '天橋' },  // 站在前方跨線天橋上，看列車從遠處開過來、從腳下穿過
   { id: 'platform', name: '月台' }, // 在下一個停靠站的月台上等車進站
