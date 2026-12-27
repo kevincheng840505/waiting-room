@@ -47,6 +47,8 @@ const DEM = { type: 'raster-dem', tiles: ['https://s3.amazonaws.com/elevation-ti
 const DEM_LITE = matchMedia('(pointer: coarse)').matches || store.get('quality', 'low') !== 'high';
 const DEM_TERRAIN = { ...DEM, tileSize: DEM_LITE ? 512 : 256 };
 const railColor = P => ['case', ['==', ['get', 'color'], ''], P.tra, ['get', 'color']];
+// 近看時路線色帶就在高架橋正下方：漸漸換成深色，當成橋的影子（彩色的帶子落在地上很怪）
+const railShade = P => ['interpolate', ['linear'], ['zoom'], 15, railColor(P), 16.2, P.lit ? '#04070C' : '#2B3036'];
 /* 道路寬度（公尺）：OpenMapTiles 沒有車道數，依道路等級估；z14 以上換算成像素（台灣緯度一公尺約 2^z/71500 像素） */
 const ROAD_CLASSES = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'];
 const ROAD_F = ['all', ['in', ['get', 'class'], ['literal', ROAD_CLASSES]], ['!=', ['get', 'brunnel'], 'tunnel']];
@@ -476,10 +478,10 @@ function initMap() {
     map.addLayer({ id: 'rail-glow', type: 'line', source: 'rails', layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: { 'line-color': railColor(P0), 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 4, 12, 9, 16, 18], 'line-blur': ['interpolate', ['linear'], ['zoom'], 6, 3, 14, 8], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13, P0.glow * 0.5, 16, 0] } });
     map.addLayer({ id: 'rail', type: 'line', source: 'rails', layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: { 'line-color': railColor(P0),
+      paint: { 'line-color': railShade(P0), 'line-blur': ['interpolate', ['exponential', 2], ['zoom'], 15.5, 0, 17, 5, 20, 40],
         // 近看時畫成約 10 公尺寬的雙線道床（全線高架後就是橋下的影子，近看淡掉）
         'line-width': ['interpolate', ['exponential', 2], ['zoom'], 6, ['case', ['==', ['get', 'sys'], 'THSR'], 1.6, ['==', ['get', 'g'], 'mrt'], 1.1, 1], 12, 2.6, 15, 5, 16, 9, 22, 590],
-        'line-opacity': ['interpolate', ['linear'], ['zoom'], 15, 1, 16.5, 0.3, 19, 0.12] } });
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 15, 1, 16.5, 0.32, 19, 0.22] } });
     map.addSource('stations', { type: 'geojson', data: stationsGeoJSON() });
     map.addLayer({ id: 'st-dot', type: 'circle', source: 'stations',
       filter: ['any', ['<=', ['get', 'rank'], 1], ['all', ['<=', ['get', 'rank'], 2], ['>=', ['zoom'], 9]], ['>=', ['zoom'], 11.5]],
@@ -499,7 +501,8 @@ function initMap() {
     map.addLayer({ id: 'light-glow', type: 'circle', source: 'lights', minzoom: 11,
       paint: { 'circle-color': ['get', 'c'], 'circle-blur': 1, 'circle-pitch-alignment': 'map',
         'circle-radius': ['interpolate', ['exponential', 1.6], ['zoom'], 11, ['*', 4, ['get', 'k']], 15, ['*', 12, ['get', 'k']], 19, ['*', 60, ['get', 'k']]],
-        'circle-opacity': ['interpolate', ['linear'], ['zoom'], 11, 0, 12, 0.9] } }, 'trains3d');
+        // 近看時淡掉：光暈貼在地面，列車在十幾公尺高的橋上，斜看會落在離車頭很遠的地方
+        'circle-opacity': ['interpolate', ['linear'], ['zoom'], 11, 0, 12, 0.9, 15.5, 0.9, 16.5, 0] } }, 'trains3d');
     // 亮點只在遠看（車廂還是圓點）時畫；近看時車頭本身就有燈
     map.addLayer({ id: 'light-core', type: 'circle', source: 'lights', minzoom: 12, maxzoom: CAR_ZOOM,
       paint: { 'circle-color': '#FFFFFF', 'circle-pitch-alignment': 'map', 'circle-blur': 0.4,
@@ -891,7 +894,7 @@ function applyLook(force) {
   Facade.soon(true);
   // 真實地圖上台鐵的灰線改成淺色，才不會跟照片裡的道路混在一起
   const RP = Basemap.real ? { ...P, tra: P.lit ? '#C9D6E0' : '#F2F4F5' } : P;
-  set('rail', 'line-color', railColor(RP)); set('rail-glow', 'line-color', railColor(RP));
+  set('rail', 'line-color', railShade(RP)); set('rail-glow', 'line-color', railColor(RP));
   set('rail-glow', 'line-opacity', ['interpolate', ['linear'], ['zoom'], 13, P.glow * 0.5, 16, 0]);
   set('train-halo', 'circle-opacity', P.glow + 0.15);
   try { map.setSky({ 'sky-color': P.sky, 'horizon-color': P.horizon, 'fog-color': P.fog, 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.4 + W.fog, 'fog-ground-blend': P.fogBlend, 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 12, 0.6, 16, 0.3] }); } catch {}
@@ -1050,6 +1053,7 @@ const ground = ll => { if (!terrainOn) return 0; try { return map.queryTerrainEl
 const viewName = () => (VIEWS.find(v => v.id === S.view) || VIEWS[0]).name;
 // 依視角算出攝影機位置（from）與注視點（to），回傳 MapLibre 的鏡頭參數
 // 每個視角的鏡頭都放在夠高的地方斜看下來（仰角大約 40～50 度）：沿線四、五層樓的建築就擋不到列車，鏡頭也不必閃來閃去
+const tallScreen = () => innerHeight > innerWidth * 1.25;
 function viewCamera(trip, pos, now, dt) {
   const L = liveryOf(trip), H = L.h * EX, len = trainLength(trip);
   const near = Math.min(len, 0.12);
@@ -1059,6 +1063,8 @@ function viewCamera(trip, pos, now, dt) {
   switch (S.view) {
     case 'persp': {
       // 斜上方透視：看得到整列車與周圍街區
+      // 直式螢幕（手機）橫向很窄：鏡頭拉近、多繞到車尾方向，讓列車沿著螢幕長邊斜斜往上開
+      if (tallScreen()) { to = trackPoint(trip, pos.km - Math.min(len * 0.3, 0.045)); ta = H * 0.5; from = offsetPt(to, -125 * M, 62 * M); fa = 120; break; }
       to = trackPoint(trip, pos.km - Math.min(len * 0.45, 0.12)); ta = 0;
       from = offsetPt(to, -190 * M, 150 * M); fa = 250; break;
     }
@@ -1081,7 +1087,7 @@ function viewCamera(trip, pos, now, dt) {
       to = trackPoint(trip, pos.km + 0.06); ta = elevAt(trip, pos.km + 0.06) - elevAt(trip, pos.km); anchor = null; break;
     }
     case 'aerial': {
-      to = trackPoint(trip, pos.km - near * 0.5); from = offsetPt(to, -110 * M, 0); fa = 340; ta = 0; break;
+      to = trackPoint(trip, pos.km - near * 0.5); from = offsetPt(to, -110 * M, 0); fa = tallScreen() ? 230 : 340; ta = 0; break;
     }
     default: { // chase：從列車後上方往前看，車頭落在畫面中間
       to = trackPoint(trip, pos.km + 12 * M); ta = H * 0.5;
