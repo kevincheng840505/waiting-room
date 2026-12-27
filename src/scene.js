@@ -338,7 +338,21 @@ function elevRel(trip, km) {
 // 橋面在車站前後變寬，把月台股道和月台都放在橋上（以前橋面只有本線那麼寬，月台股道一分出去就懸在橋外，
 // 兩側矮牆還從月台股道中間穿過去）；橋上一定鋪好道碴和鋼軌，不會出現光禿禿的橋面、列車像開在水泥板上。
 // 同一段橋可能被好幾班車各畫一次，用 seen 去重；遇到已經畫過的地方，橋面要多延伸一格接上去，不然會留下一道縫
-const deckSec = half => [[-half, 1.0], [-half, -0.9], [-half * 0.55, -1.05], [-half * 0.4, -2.2], [half * 0.4, -2.2], [half * 0.55, -1.05], [half, -0.9], [half, 1.0], [half - 0.22, 1.0], [half - 0.22, 0.05], [-half + 0.22, 0.05], [-half + 0.22, 1.0]];
+// wl、wr：左右矮牆的高度（分岔、併線的地方壓到橋面高度，矮牆才不會橫過另一條線的軌道）
+const deckSec = (half, wl = 1.0, wr = 1.0) => [[-half, wl], [-half, -0.9], [-half * 0.55, -1.05], [-half * 0.4, -2.2], [half * 0.4, -2.2], [half * 0.55, -1.05], [half, -0.9], [half, wr], [half - 0.22, wr], [half - 0.22, 0.05], [-half + 0.22, 0.05], [-half + 0.22, wl]];
+/* 分岔與併線：同一層另一條線（例如七張往小碧潭的支線）的中心線就在旁邊、兩座橋面會疊在一起時，
+   靠那一側的矮牆拿掉，兩片橋面合成一片寬的，軌道從上面分出去，不會被矮牆切過 */
+function deckWalls(trip, f, half) {
+  const C = corridorGrid(), lk = levelKey(trip), gx = Math.floor(f.x / CORR_CELL), gy = Math.floor(f.y / CORR_CELL), reach = (half * 2 + 1.5) / 1000;
+  let l = false, r = false;
+  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (const [x, y, , , k] of C.G.get((gx + di) + ',' + (gy + dj)) || []) {
+    if (k !== lk) continue;
+    const dx = x - f.x, dy = y - f.y, lat = dx * f.nx + dy * f.ny, al = dx * f.ux + dy * f.uy;
+    if (Math.abs(al) > 0.014 || Math.abs(lat) < 0.0015 || Math.abs(lat) > reach) continue;
+    if (lat > 0) r = true; else l = true;
+  }
+  return [l ? 0.05 : 1.0, r ? 0.05 : 1.0];
+}
 const DECK_RAMP = 0.12; // 和月台股道的轉轍段一樣長
 function deckHalf0(trip) { return (Math.abs(sideOffset(trip)) + liveryOf(trip).w * EX / 1000 / 2 + 0.0007) * 1000 + 1.2; }
 // 每座車站橋面要多寬（公尺，中線到外側）：最外面那座月台的外緣再留一點
@@ -363,18 +377,25 @@ function deckHalfAt(trip, k) {
   }
   return h;
 }
+function segKeyAt(trip, k) {
+  const c = trip.cum; let lo = 0, hi = c.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (c[mid] <= k) lo = mid; else hi = mid; }
+  const a = trip.nodes[lo].id, b = trip.nodes[hi].id;
+  return a < b ? a + '>' + b : b + '>' + a;
+}
 function viaductFeatures(trip, k0, k1, P, mb, seen, O) {
   const h0 = deckHalf0(trip);
   const deck = mcol(mixHex('#A8ACAE', P.land, 0.3)), side = mcol(mixHex('#9A9FA3', P.land, 0.3)), pier = mcol(mixHex('#8E9397', P.land, 0.3)), step = 0.004;
   let run = [], prev = null, prevSeen = false;
   // 不封口：斷面是 U 形（兩側矮牆），封口是從斷面中心往外扇形展開，凹進去的地方會多出三角形，
   // 剛好凸在矮牆上方；而且橋面常被別班車接成很多小段，每段頭尾都封一次，就沿著橋一路冒出閃爍的三角形
-  const flush = () => { if (run.length > 1) loftPath(mb, run, p => deckSec(p[5]), (i, j) => j === 9 ? deck : side, false); run = []; };
+  const flush = () => { if (run.length > 1) loftPath(mb, run, p => deckSec(p[5], p[6], p[7]), (i, j) => j === 9 ? deck : side, false); run = []; };
   for (let i = Math.floor(k0 / step); i * step < k1; i++) {
     const k = i * step, e = elevAt(trip, k);
     if (e < 0.05) { flush(); prev = null; continue; }
-    const f = railFrame(trip, k), key = levelKey(trip) + Math.round(f.x * 250) + ',' + Math.round(f.y * 250);
-    const half = deckHalfAt(trip, k), pt = [(f.x - O.x) * 1000, (f.y - O.y) * 1000, f.nx, f.ny, e, half];
+    // 去重的鍵含站間：同一層的支線和本線在分岔處中心線只差幾公尺，只用位置的話支線的橋面會被當成畫過，留下一段段缺口
+    const f = railFrame(trip, k), key = levelKey(trip) + segKeyAt(trip, k) + '@' + Math.round(f.x * 250) + ',' + Math.round(f.y * 250);
+    const half = deckHalfAt(trip, k), [wl, wr] = deckWalls(trip, f, half), pt = [(f.x - O.x) * 1000, (f.y - O.y) * 1000, f.nx, f.ny, e, half, wl, wr];
     if (seen.has(key)) {
       if (run.length) { run.push(pt); flush(); } // 接到已經有的橋面上
       prev = pt; prevSeen = true; continue;
@@ -393,8 +414,8 @@ function viaductFeatures(trip, k0, k1, P, mb, seen, O) {
     }
   }
   flush();
-  // 橋上的道碴與鋼軌（枕木、電車線桿只畫鏡頭附近，由 trackFeatures 的 near 決定；這裡 near = 0 只鋪軌道本身）
-  trackFeatures(trip, k0, k1, P, mb, seen, O, 0);
+  // 橋上的道碴與鋼軌；枕木、電車線桿只畫鏡頭 250 公尺內（支線、別條線才不會只有光禿禿的道碴）
+  trackFeatures(trip, k0, k1, P, mb, seen, O, 0.25);
 }
 
 /* 軌道去重：同一股道會被好幾班車（上下行、不同車次）各畫一次，取樣點也不會剛好對齊。

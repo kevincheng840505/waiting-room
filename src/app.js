@@ -779,7 +779,9 @@ const Facade = (() => {
       for (const t of TRIPS) {
         const q = tripPos(t, now); if (!q) continue;
         const d = Math.hypot(q.x - cx, q.y - cy); if (d > 1.5) continue;
-        const lk = levelKey(t), o = lines.get(lk);
+        // 以「這一層＋所在的站間」分組：同一層的支線（七張─小碧潭）和本線各自畫橋，不會只畫到其中一條
+        const a = t.nodes[q.seg], b = t.nodes[Math.min(q.seg + 1, t.nodes.length - 1)];
+        const lk = levelKey(t) + '|' + (a.id < b.id ? a.id + '>' + b.id : b.id + '>' + a.id), o = lines.get(lk);
         if (!o || d < o.d) lines.set(lk, { t, q, d });
       }
     }
