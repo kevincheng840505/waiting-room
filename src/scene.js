@@ -262,7 +262,7 @@ function corridorGrid() {
       const L = t.cum[i + 1] - t.cum[i], n = Math.max(1, Math.ceil(L / 0.025));
       for (let j = 0; j <= n; j++) {
         const q = segPoint(a, b, j / n), c = Math.floor(q.x / CORR_CELL) + ',' + Math.floor(q.y / CORR_CELL);
-        (G.get(c) || G.set(c, []).get(c)).push([q.x, q.y, Math.cos(q.heading), Math.sin(q.heading), lk]);
+        (G.get(c) || G.set(c, []).get(c)).push([q.x, q.y, Math.cos(q.heading), Math.sin(q.heading), lk, k]);
       }
     }
   }
@@ -344,9 +344,11 @@ const deckSec = (half, wl = 1.0, wr = 1.0) => [[-half, wl], [-half, -0.9], [-hal
    靠那一側的矮牆拿掉，兩片橋面合成一片寬的，軌道從上面分出去，不會被矮牆切過 */
 function deckWalls(trip, f, half) {
   const C = corridorGrid(), lk = levelKey(trip), gx = Math.floor(f.x / CORR_CELL), gy = Math.floor(f.y / CORR_CELL), reach = (half * 2 + 1.5) / 1000;
+  // 自己這條路線的取樣點不算（彎道上原始折線和平滑過的中心線會差 1.5 m 以上，會被誤當成旁邊另一座橋）
+  if (!trip._segs || trip._segsn !== TRIPS.length) { trip._segsn = TRIPS.length; trip._segs = new Set(); for (let i = 0; i < trip.nodes.length - 1; i++) { const a = trip.nodes[i].id, b = trip.nodes[i + 1].id; trip._segs.add(lk + '|' + (a < b ? a + '>' + b : b + '>' + a)); } }
   let l = false, r = false;
-  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (const [x, y, , , k] of C.G.get((gx + di) + ',' + (gy + dj)) || []) {
-    if (k !== lk) continue;
+  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (const [x, y, , , k, sk] of C.G.get((gx + di) + ',' + (gy + dj)) || []) {
+    if (k !== lk || trip._segs.has(sk)) continue;
     const dx = x - f.x, dy = y - f.y, lat = dx * f.nx + dy * f.ny, al = dx * f.ux + dy * f.uy;
     if (Math.abs(al) > 0.014 || Math.abs(lat) < 0.0015 || Math.abs(lat) > reach) continue;
     if (lat > 0) r = true; else l = true;
