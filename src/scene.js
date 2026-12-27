@@ -104,7 +104,12 @@ function centerPoint(trip, km) {
   }
   return { x: x / SMOOTH_SUM, y: y / SMOOTH_SUM, heading: rawCenter(trip, km).heading };
 }
+// 中心線（含共線走廊的側向錯開 shiftAt）。共線偵測（corridorGrid）用的是沒錯開的 segPoint
 function rawCenter(trip, km) {
+  const p = rawCenter0(trip, km), s = shiftAt(trip, km);
+  return s ? { x: p.x - Math.sin(p.heading) * s, y: p.y + Math.cos(p.heading) * s, heading: p.heading } : p;
+}
+function rawCenter0(trip, km) {
   const c = trip.cum, n = c.length;
   if (km <= 0) { const p = segPoint(trip.nodes[0], trip.nodes[1], 0); return { x: p.x + Math.cos(p.heading) * km, y: p.y + Math.sin(p.heading) * km, heading: p.heading }; }
   if (km >= c[n - 1]) { const p = segPoint(trip.nodes[n - 2], trip.nodes[n - 1], 1), d = km - c[n - 1]; return { x: p.x + Math.cos(p.heading) * d, y: p.y + Math.sin(p.heading) * d, heading: p.heading }; }
@@ -262,7 +267,7 @@ function corridorGrid() {
       const L = t.cum[i + 1] - t.cum[i], n = Math.max(1, Math.ceil(L / 0.025));
       for (let j = 0; j <= n; j++) {
         const q = segPoint(a, b, j / n), c = Math.floor(q.x / CORR_CELL) + ',' + Math.floor(q.y / CORR_CELL);
-        (G.get(c) || G.set(c, []).get(c)).push([q.x, q.y, Math.cos(q.heading), Math.sin(q.heading), lk]);
+        (G.get(c) || G.set(c, []).get(c)).push([q.x, q.y, Math.cos(q.heading), Math.sin(q.heading), lk, k]);
       }
     }
   }
@@ -270,6 +275,10 @@ function corridorGrid() {
   return CORR;
 }
 // 第 i 站到第 i+1 站之間，要比基準面多抬幾公尺（底下並排的線有幾條就抬幾層）
+// 第 i 站到第 i+1 站之間，要比基準面多抬幾公尺（底下並排的線有幾條就抬幾層，h），
+// 以及要往旁邊錯開幾公里（s，正值往行進方向右側）：只往上疊的話，上層的橋會從很多視角把下層整個蓋住，
+// 所以上層同時往遠離下層的那一側移開，兩座橋面在平面上不重疊，像階梯一樣斜著分層
+const CORR_GAP = 0.014; // 兩條並排的線中心至少隔 14 公尺（兩座橋面各寬約 12 公尺，再留一點縫）
 function corridorLift(trip, i) {
   const C = corridorGrid(), lk = levelKey(trip), a = trip.nodes[i], b = trip.nodes[i + 1];
   const key = lk + '|' + a.id + '>' + b.id;
@@ -277,14 +286,38 @@ function corridorLift(trip, i) {
   const L = trip.cum[i + 1] - trip.cum[i], n = Math.max(1, Math.ceil(L / 0.04)), below = new Map();
   for (let j = 0; j <= n; j++) {
     const q = segPoint(a, b, j / n), ux = Math.cos(q.heading), uy = Math.sin(q.heading), gx = Math.floor(q.x / CORR_CELL), gy = Math.floor(q.y / CORR_CELL);
+    const best = new Map();
     for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (const [x, y, vx, vy, k] of C.G.get((gx + di) + ',' + (gy + dj)) || []) {
-      if (k === lk || levelBelow(k, lk) >= 0 || Math.abs(ux * vx + uy * vy) < 0.85 || Math.hypot(x - q.x, y - q.y) > CORR_NEAR) continue;
-      below.set(k, (below.get(k) || 0) + 1);
+      if (k === lk || levelBelow(k, lk) >= 0 || Math.abs(ux * vx + uy * vy) < 0.85) continue;
+      const d = Math.hypot(x - q.x, y - q.y); if (d > CORR_NEAR) continue;
+      const lat = (x - q.x) * -uy + (y - q.y) * ux; // 對方在我右側為正
+      if (!best.has(k) || d < best.get(k).d) best.set(k, { d, lat });
     }
+    for (const [k, v] of best) { const o = below.get(k) || { n: 0, lat: 0 }; o.n++; o.lat += v.lat; below.set(k, o); }
   }
   // 並排至少 3 個取樣點（約 120 公尺）才算，擦身而過的不算
-  let cnt = 0; for (const v of below.values()) if (v >= 3) cnt++;
-  const h = cnt * LEVEL_H; C.seg.set(key, h); return h;
+  let cnt = 0, lat = 0, m = 0;
+  for (const v of below.values()) if (v.n >= 3) { cnt++; lat += v.lat; m += v.n; }
+  let sh = 0;
+  if (cnt) { const d = lat / m; if (Math.abs(d) < CORR_GAP) sh = -(Math.sign(d) || 1) * (CORR_GAP - Math.abs(d)); }
+  const r = { h: cnt * LEVEL_H, s: sh }; C.seg.set(key, r); return r;
+}
+// 這班車在 km 處要往右側錯開多少（公里）：車站前後（月台段）用車站的值，站間用站間的值，中間 300 公尺 S 形過渡
+const SHIFT_RAMP = 0.3;
+function shiftAt(trip, km) {
+  if (typeof TRIPS === 'undefined' || !TRIPS.length || !trip.nodes || trip.nodes.length < 2) return 0;
+  const P = elevProfile(trip); if (!P || !P.hasShift) return 0;
+  const { a, b, ns, gs } = P, c = trip.cum;
+  let lo = 0, hi = c.length - 1;
+  if (km <= c[0]) return ns[0];
+  if (km >= c[hi]) return ns[hi];
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (c[mid] <= km) lo = mid; else hi = mid; }
+  if (km <= b[lo]) return ns[lo];
+  if (km >= a[hi]) return ns[hi];
+  const ss = v => { v = Math.min(1, Math.max(0, v)); return v * v * (3 - 2 * v); }, g = gs[lo], len = a[hi] - b[lo], R = Math.min(SHIFT_RAMP, len / 2);
+  if (km - b[lo] < R) return ns[lo] + (g - ns[lo]) * ss((km - b[lo]) / R);
+  if (a[hi] - km < R) return ns[hi] + (g - ns[hi]) * ss((a[hi] - km) / R);
+  return g;
 }
 /* 每一班車沿線的高度（高架基準面 VIA_H 以上）：每個車站前後一段（月台長）是平的，站與站之間用坡道接起來。
    兩個高架站離得近就不下到地面；坡度不夠時把低的那站墊高，所以坡度不會超過 RAMP */
@@ -294,8 +327,14 @@ function elevProfile(trip) {
   const n = trip.nodes.length, h = trip.nodes.map(nd => stationLevel(nd, trip) * LEVEL_H);
   const half = platHalf(trip), a = trip.cum.map(c => c - half), b = trip.cum.map(c => c + half);
   // 共線走廊：站間要抬高的那幾段，兩端車站至少也在那個高度（不然一出站就撞進底下那座橋）
-  const lift = [], floor = new Array(n).fill(0);
-  for (let i = 0; i < n - 1; i++) { lift.push(corridorLift(trip, i)); floor[i] = Math.max(floor[i], lift[i]); floor[i + 1] = Math.max(floor[i + 1], lift[i]); }
+  const lift = [], gs = [], ns = new Array(n).fill(0), floor = new Array(n).fill(0);
+  for (let i = 0; i < n - 1; i++) {
+    const r = corridorLift(trip, i); lift.push(r.h); gs.push(r.s);
+    floor[i] = Math.max(floor[i], r.h); floor[i + 1] = Math.max(floor[i + 1], r.h);
+    // 車站跟著相鄰站間錯開（兩邊都有就取錯開比較多的那段），月台才不會在橋中間扭一下
+    for (const j of [i, i + 1]) if (Math.abs(r.s) > Math.abs(ns[j])) ns[j] = r.s;
+  }
+  const hasShift = gs.some(v => v) || ns.some(v => v);
   for (let i = 0; i < n; i++) h[i] = Math.max(h[i], floor[i]);
   for (let i = 0; i < n; i++) {
     if (!h[i]) continue;
@@ -313,7 +352,7 @@ function elevProfile(trip) {
     }
     if (!changed) break;
   }
-  return (trip._ez = { a, b, h, lift });
+  return (trip._ez = { a, b, h, lift, gs, ns, hasShift });
 }
 function elevAt(trip, km) { return VIA_H + elevRel(trip, km); }
 // 相對於高架基準面的高度：轉乘大站的各系統分層疊上去（台鐵最低）
@@ -338,7 +377,23 @@ function elevRel(trip, km) {
 // 橋面在車站前後變寬，把月台股道和月台都放在橋上（以前橋面只有本線那麼寬，月台股道一分出去就懸在橋外，
 // 兩側矮牆還從月台股道中間穿過去）；橋上一定鋪好道碴和鋼軌，不會出現光禿禿的橋面、列車像開在水泥板上。
 // 同一段橋可能被好幾班車各畫一次，用 seen 去重；遇到已經畫過的地方，橋面要多延伸一格接上去，不然會留下一道縫
-const deckSec = half => [[-half, 1.0], [-half, -0.9], [-half * 0.55, -1.05], [-half * 0.4, -2.2], [half * 0.4, -2.2], [half * 0.55, -1.05], [half, -0.9], [half, 1.0], [half - 0.22, 1.0], [half - 0.22, 0.05], [-half + 0.22, 0.05], [-half + 0.22, 1.0]];
+// wl、wr：左右矮牆的高度（分岔、併線的地方壓到橋面高度，矮牆才不會橫過另一條線的軌道）
+const deckSec = (half, wl = 1.0, wr = 1.0) => [[-half, wl], [-half, -0.9], [-half * 0.55, -1.05], [-half * 0.4, -2.2], [half * 0.4, -2.2], [half * 0.55, -1.05], [half, -0.9], [half, wr], [half - 0.22, wr], [half - 0.22, 0.05], [-half + 0.22, 0.05], [-half + 0.22, wl]];
+/* 分岔與併線：同一層另一條線（例如七張往小碧潭的支線）的中心線就在旁邊、兩座橋面會疊在一起時，
+   靠那一側的矮牆拿掉，兩片橋面合成一片寬的，軌道從上面分出去，不會被矮牆切過 */
+function deckWalls(trip, f, half) {
+  const C = corridorGrid(), lk = levelKey(trip), gx = Math.floor(f.x / CORR_CELL), gy = Math.floor(f.y / CORR_CELL), reach = (half * 2 + 1.5) / 1000;
+  // 自己這條路線的取樣點不算（彎道上原始折線和平滑過的中心線會差 1.5 m 以上，會被誤當成旁邊另一座橋）
+  if (!trip._segs || trip._segsn !== TRIPS.length) { trip._segsn = TRIPS.length; trip._segs = new Set(); for (let i = 0; i < trip.nodes.length - 1; i++) { const a = trip.nodes[i].id, b = trip.nodes[i + 1].id; trip._segs.add(lk + '|' + (a < b ? a + '>' + b : b + '>' + a)); } }
+  let l = false, r = false;
+  for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (const [x, y, , , k, sk] of C.G.get((gx + di) + ',' + (gy + dj)) || []) {
+    if (k !== lk || trip._segs.has(sk)) continue;
+    const dx = x - f.x, dy = y - f.y, lat = dx * f.nx + dy * f.ny, al = dx * f.ux + dy * f.uy;
+    if (Math.abs(al) > 0.014 || Math.abs(lat) < 0.0015 || Math.abs(lat) > reach) continue;
+    if (lat > 0) r = true; else l = true;
+  }
+  return [l ? 0.05 : 1.0, r ? 0.05 : 1.0];
+}
 const DECK_RAMP = 0.12; // 和月台股道的轉轍段一樣長
 function deckHalf0(trip) { return (Math.abs(sideOffset(trip)) + liveryOf(trip).w * EX / 1000 / 2 + 0.0007) * 1000 + 1.2; }
 // 每座車站橋面要多寬（公尺，中線到外側）：最外面那座月台的外緣再留一點
@@ -363,18 +418,25 @@ function deckHalfAt(trip, k) {
   }
   return h;
 }
+function segKeyAt(trip, k) {
+  const c = trip.cum; let lo = 0, hi = c.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (c[mid] <= k) lo = mid; else hi = mid; }
+  const a = trip.nodes[lo].id, b = trip.nodes[hi].id;
+  return a < b ? a + '>' + b : b + '>' + a;
+}
 function viaductFeatures(trip, k0, k1, P, mb, seen, O) {
   const h0 = deckHalf0(trip);
   const deck = mcol(mixHex('#A8ACAE', P.land, 0.3)), side = mcol(mixHex('#9A9FA3', P.land, 0.3)), pier = mcol(mixHex('#8E9397', P.land, 0.3)), step = 0.004;
   let run = [], prev = null, prevSeen = false;
   // 不封口：斷面是 U 形（兩側矮牆），封口是從斷面中心往外扇形展開，凹進去的地方會多出三角形，
   // 剛好凸在矮牆上方；而且橋面常被別班車接成很多小段，每段頭尾都封一次，就沿著橋一路冒出閃爍的三角形
-  const flush = () => { if (run.length > 1) loftPath(mb, run, p => deckSec(p[5]), (i, j) => j === 9 ? deck : side, false); run = []; };
+  const flush = () => { if (run.length > 1) loftPath(mb, run, p => deckSec(p[5], p[6], p[7]), (i, j) => j === 9 ? deck : side, false); run = []; };
   for (let i = Math.floor(k0 / step); i * step < k1; i++) {
     const k = i * step, e = elevAt(trip, k);
     if (e < 0.05) { flush(); prev = null; continue; }
-    const f = railFrame(trip, k), key = levelKey(trip) + Math.round(f.x * 250) + ',' + Math.round(f.y * 250);
-    const half = deckHalfAt(trip, k), pt = [(f.x - O.x) * 1000, (f.y - O.y) * 1000, f.nx, f.ny, e, half];
+    // 去重的鍵含站間：同一層的支線和本線在分岔處中心線只差幾公尺，只用位置的話支線的橋面會被當成畫過，留下一段段缺口
+    const f = railFrame(trip, k), key = levelKey(trip) + segKeyAt(trip, k) + '@' + Math.round(f.x * 250) + ',' + Math.round(f.y * 250);
+    const half = deckHalfAt(trip, k), [wl, wr] = deckWalls(trip, f, half), pt = [(f.x - O.x) * 1000, (f.y - O.y) * 1000, f.nx, f.ny, e, half, wl, wr];
     if (seen.has(key)) {
       if (run.length) { run.push(pt); flush(); } // 接到已經有的橋面上
       prev = pt; prevSeen = true; continue;
@@ -393,8 +455,8 @@ function viaductFeatures(trip, k0, k1, P, mb, seen, O) {
     }
   }
   flush();
-  // 橋上的道碴與鋼軌（枕木、電車線桿只畫鏡頭附近，由 trackFeatures 的 near 決定；這裡 near = 0 只鋪軌道本身）
-  trackFeatures(trip, k0, k1, P, mb, seen, O, 0);
+  // 橋上的道碴與鋼軌；枕木、電車線桿只畫鏡頭 250 公尺內（支線、別條線才不會只有光禿禿的道碴）
+  trackFeatures(trip, k0, k1, P, mb, seen, O, 0.25);
 }
 
 /* 軌道去重：同一股道會被好幾班車（上下行、不同車次）各畫一次，取樣點也不會剛好對齊。
