@@ -529,11 +529,15 @@ function planeMesh(type, airline, gearDown, lo = false) {
    自發光的部分（亮著的車窗、車燈）不受光線影響 */
 // 半透明判斷（GL3D 與城市建築共用）：在畫面上離列車 r 以內、而且比列車近的地方變淡
 // 鏡頭鑽進樓裡（建築比列車近很多、幾乎貼著鏡頭）時，把那一段拿掉；邊緣用細點漸變。
-// 一般的遮擋由跟車鏡頭自己閃開（app.js 的 avoidOcclusion），不再挖洞
 const XRAY_GLSL = `
   bool xcut(vec4 clip, vec4 tc, float r, float asp) {
     float rel = clip.w / tc.w;
     float cut = 1.0 - smoothstep(0.1, 0.18, rel);
+    // 車站大樓、沿線高樓剛好擋在鏡頭和列車中間：在畫面上列車周圍開一個邊緣漸淡的窗，列車才不會整個不見
+    if (rel < 0.9 && tc.w > 0.0) {
+      vec2 d = (clip.xy / clip.w - tc.xy / tc.w) * vec2(asp, 1.0);
+      cut = max(cut, (1.0 - smoothstep(r * 0.55, r, length(d))) * (1.0 - smoothstep(0.72, 0.9, rel)));
+    }
     if (cut <= 0.0) return false;
     float h = fract(sin(dot(floor(gl_FragCoord.xy), vec2(12.9898, 78.233))) * 43758.5453);
     return cut > h;
@@ -618,7 +622,7 @@ const GL3D = {
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) tc[i] += matrix[j * 4 + i] * v[j];
     if (tc[3] <= 0) return null;
     const c = map.getCanvas();
-    return { tc, r: 0.22, asp: c.width / Math.max(1, c.height) };
+    return { tc, r: 0.42, asp: c.width / Math.max(1, c.height) };
   },
   // matrix：地圖的投影矩陣；m：模型矩陣（本地公尺 → 墨卡托），兩者用雙精度相乘
   draw(gl, p, mesh, matrix, m) {
