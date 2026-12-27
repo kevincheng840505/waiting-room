@@ -104,7 +104,12 @@ function centerPoint(trip, km) {
   }
   return { x: x / SMOOTH_SUM, y: y / SMOOTH_SUM, heading: rawCenter(trip, km).heading };
 }
+// 中心線（含共線走廊的側向錯開 shiftAt）。共線偵測（corridorGrid）用的是沒錯開的 segPoint
 function rawCenter(trip, km) {
+  const p = rawCenter0(trip, km), s = shiftAt(trip, km);
+  return s ? { x: p.x - Math.sin(p.heading) * s, y: p.y + Math.cos(p.heading) * s, heading: p.heading } : p;
+}
+function rawCenter0(trip, km) {
   const c = trip.cum, n = c.length;
   if (km <= 0) { const p = segPoint(trip.nodes[0], trip.nodes[1], 0); return { x: p.x + Math.cos(p.heading) * km, y: p.y + Math.sin(p.heading) * km, heading: p.heading }; }
   if (km >= c[n - 1]) { const p = segPoint(trip.nodes[n - 2], trip.nodes[n - 1], 1), d = km - c[n - 1]; return { x: p.x + Math.cos(p.heading) * d, y: p.y + Math.sin(p.heading) * d, heading: p.heading }; }
@@ -270,6 +275,10 @@ function corridorGrid() {
   return CORR;
 }
 // 第 i 站到第 i+1 站之間，要比基準面多抬幾公尺（底下並排的線有幾條就抬幾層）
+// 第 i 站到第 i+1 站之間，要比基準面多抬幾公尺（底下並排的線有幾條就抬幾層，h），
+// 以及要往旁邊錯開幾公里（s，正值往行進方向右側）：只往上疊的話，上層的橋會從很多視角把下層整個蓋住，
+// 所以上層同時往遠離下層的那一側移開，兩座橋面在平面上不重疊，像階梯一樣斜著分層
+const CORR_GAP = 0.014; // 兩條並排的線中心至少隔 14 公尺（兩座橋面各寬約 12 公尺，再留一點縫）
 function corridorLift(trip, i) {
   const C = corridorGrid(), lk = levelKey(trip), a = trip.nodes[i], b = trip.nodes[i + 1];
   const key = lk + '|' + a.id + '>' + b.id;
@@ -277,14 +286,38 @@ function corridorLift(trip, i) {
   const L = trip.cum[i + 1] - trip.cum[i], n = Math.max(1, Math.ceil(L / 0.04)), below = new Map();
   for (let j = 0; j <= n; j++) {
     const q = segPoint(a, b, j / n), ux = Math.cos(q.heading), uy = Math.sin(q.heading), gx = Math.floor(q.x / CORR_CELL), gy = Math.floor(q.y / CORR_CELL);
+    const best = new Map();
     for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) for (const [x, y, vx, vy, k] of C.G.get((gx + di) + ',' + (gy + dj)) || []) {
-      if (k === lk || levelBelow(k, lk) >= 0 || Math.abs(ux * vx + uy * vy) < 0.85 || Math.hypot(x - q.x, y - q.y) > CORR_NEAR) continue;
-      below.set(k, (below.get(k) || 0) + 1);
+      if (k === lk || levelBelow(k, lk) >= 0 || Math.abs(ux * vx + uy * vy) < 0.85) continue;
+      const d = Math.hypot(x - q.x, y - q.y); if (d > CORR_NEAR) continue;
+      const lat = (x - q.x) * -uy + (y - q.y) * ux; // 對方在我右側為正
+      if (!best.has(k) || d < best.get(k).d) best.set(k, { d, lat });
     }
+    for (const [k, v] of best) { const o = below.get(k) || { n: 0, lat: 0 }; o.n++; o.lat += v.lat; below.set(k, o); }
   }
   // 並排至少 3 個取樣點（約 120 公尺）才算，擦身而過的不算
-  let cnt = 0; for (const v of below.values()) if (v >= 3) cnt++;
-  const h = cnt * LEVEL_H; C.seg.set(key, h); return h;
+  let cnt = 0, lat = 0, m = 0;
+  for (const v of below.values()) if (v.n >= 3) { cnt++; lat += v.lat; m += v.n; }
+  let sh = 0;
+  if (cnt) { const d = lat / m; if (Math.abs(d) < CORR_GAP) sh = -(Math.sign(d) || 1) * (CORR_GAP - Math.abs(d)); }
+  const r = { h: cnt * LEVEL_H, s: sh }; C.seg.set(key, r); return r;
+}
+// 這班車在 km 處要往右側錯開多少（公里）：車站前後（月台段）用車站的值，站間用站間的值，中間 300 公尺 S 形過渡
+const SHIFT_RAMP = 0.3;
+function shiftAt(trip, km) {
+  if (typeof TRIPS === 'undefined' || !TRIPS.length || !trip.nodes || trip.nodes.length < 2) return 0;
+  const P = elevProfile(trip); if (!P || !P.hasShift) return 0;
+  const { a, b, ns, gs } = P, c = trip.cum;
+  let lo = 0, hi = c.length - 1;
+  if (km <= c[0]) return ns[0];
+  if (km >= c[hi]) return ns[hi];
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (c[mid] <= km) lo = mid; else hi = mid; }
+  if (km <= b[lo]) return ns[lo];
+  if (km >= a[hi]) return ns[hi];
+  const ss = v => { v = Math.min(1, Math.max(0, v)); return v * v * (3 - 2 * v); }, g = gs[lo], len = a[hi] - b[lo], R = Math.min(SHIFT_RAMP, len / 2);
+  if (km - b[lo] < R) return ns[lo] + (g - ns[lo]) * ss((km - b[lo]) / R);
+  if (a[hi] - km < R) return ns[hi] + (g - ns[hi]) * ss((a[hi] - km) / R);
+  return g;
 }
 /* 每一班車沿線的高度（高架基準面 VIA_H 以上）：每個車站前後一段（月台長）是平的，站與站之間用坡道接起來。
    兩個高架站離得近就不下到地面；坡度不夠時把低的那站墊高，所以坡度不會超過 RAMP */
@@ -294,8 +327,14 @@ function elevProfile(trip) {
   const n = trip.nodes.length, h = trip.nodes.map(nd => stationLevel(nd, trip) * LEVEL_H);
   const half = platHalf(trip), a = trip.cum.map(c => c - half), b = trip.cum.map(c => c + half);
   // 共線走廊：站間要抬高的那幾段，兩端車站至少也在那個高度（不然一出站就撞進底下那座橋）
-  const lift = [], floor = new Array(n).fill(0);
-  for (let i = 0; i < n - 1; i++) { lift.push(corridorLift(trip, i)); floor[i] = Math.max(floor[i], lift[i]); floor[i + 1] = Math.max(floor[i + 1], lift[i]); }
+  const lift = [], gs = [], ns = new Array(n).fill(0), floor = new Array(n).fill(0);
+  for (let i = 0; i < n - 1; i++) {
+    const r = corridorLift(trip, i); lift.push(r.h); gs.push(r.s);
+    floor[i] = Math.max(floor[i], r.h); floor[i + 1] = Math.max(floor[i + 1], r.h);
+    // 車站跟著相鄰站間錯開（兩邊都有就取錯開比較多的那段），月台才不會在橋中間扭一下
+    for (const j of [i, i + 1]) if (Math.abs(r.s) > Math.abs(ns[j])) ns[j] = r.s;
+  }
+  const hasShift = gs.some(v => v) || ns.some(v => v);
   for (let i = 0; i < n; i++) h[i] = Math.max(h[i], floor[i]);
   for (let i = 0; i < n; i++) {
     if (!h[i]) continue;
@@ -313,7 +352,7 @@ function elevProfile(trip) {
     }
     if (!changed) break;
   }
-  return (trip._ez = { a, b, h, lift });
+  return (trip._ez = { a, b, h, lift, gs, ns, hasShift });
 }
 function elevAt(trip, km) { return VIA_H + elevRel(trip, km); }
 // 相對於高架基準面的高度：轉乘大站的各系統分層疊上去（台鐵最低）
