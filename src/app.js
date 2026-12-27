@@ -795,6 +795,7 @@ const Facade = (() => {
       // 跟拍那條線的枕木和電車線桿跟著鏡頭走，不放進快取的網格，交給下面的軌道網格畫
       seen._noDetail = fq ? levelKey(f) : null;
       for (const n of near) for (const [trip, idx] of stationReps(n)) stationFeatures(n, trip, idx, S.P, mb, seen, O);
+      for (const n of near) for (const [trip, idx] of stationReps(n)) stationViaduct(n, trip, idx, S.P, mb, seen, O);
       if (fp) viaductFeatures(f, fp.km - 1.5, fp.km + 1.5, S.P, mb, seen, O);
       for (const { t, q } of lines.values()) {
         const fr = railFrame(t, q.km), kc = q.km + (cx - fr.x) * fr.ux + (cy - fr.y) * fr.uy, total = t.cum[t.cum.length - 1];

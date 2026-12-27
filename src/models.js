@@ -659,8 +659,14 @@ const GL3D = {
 
 // 沿路徑放樣：path 是 [x, y, nx, ny, z0]（位置、單位法向量、整體抬高），sec 是封閉斷面 [側向, 高度]；
 // color(i, j) 依沿路徑第 i 段、斷面第 j 段決定顏色。兩端封口
+// sec 也可以是函式 sec(p)：每個斷面各自的形狀（例如車站前後變寬的橋面）；點數要一樣，而且不能封口
 function loftPath(mb, path, sec, color, caps = true) {
   if (path.length < 2) return;
+  if (typeof sec === 'function') {
+    const rows = path.map(p => { const S = sec(p); return S.concat([S[0]]).map(([l, z]) => [p[0] + p[2] * l, p[1] + p[3] * l, z + (p[4] || 0)]); });
+    surf(mb, rows, (i, j) => color(Math.min(path.length - 2, i), j, false), false, 'rows');
+    return;
+  }
   let sl = 0, sz = 0; for (const [l, z] of sec) { sl += l; sz += z; } sl /= sec.length; sz /= sec.length;
   const ring = (p, k) => sec.concat([sec[0]]).map(([l, z]) => { const L = sl + (l - sl) * k, Z = sz + (z - sz) * k + (p[4] || 0); return [p[0] + p[2] * L, p[1] + p[3] * L, Z]; });
   const rows = [];
